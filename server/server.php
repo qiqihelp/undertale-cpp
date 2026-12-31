@@ -656,6 +656,9 @@ function serve_file(string $abs, string $queryString): void
 
 // -------------------------------------------------------------------- request dispatch
 ensure_dirs();
+// cross-origin isolation unlocks SharedArrayBuffer + the OffscreenCanvas render worker
+header('Cross-Origin-Opener-Policy: same-origin');
+header('Cross-Origin-Embedder-Policy: require-corp');
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 $uri = (string)($_SERVER['REQUEST_URI'] ?? '/');
 $path = parse_url($uri, PHP_URL_PATH);
@@ -725,11 +728,13 @@ if ($path === '/index.html') {
     $html = (string)@file_get_contents(web_file('index.html'));
     $html = str_replace('href="style.css"', 'href="' . $tag('style.css') . '"', $html);
     $html = str_replace('src="audio.js"', 'src="' . $tag('audio.js') . '"', $html);
+    $html = str_replace('src="renderer.js"', 'src="' . $tag('renderer.js') . '"', $html);
     $html = str_replace('src="game-ui.js"', 'src="' . $tag('game-ui.js') . '"', $html);
     $html = str_replace('src="game.js"', 'src="' . $tag('game.js') . '"', $html);
     $html = str_replace(
         '<head>',
-        '<head>' . "\n" . '  <script>window.__UT_SERVER__=1;window.__UT_W=' . json_encode($ver('game.wasm')) . ';</script>',
+        '<head>' . "\n" . '  <script>window.__UT_SERVER__=1;window.__UT_W=' . json_encode($ver('game.wasm')) .
+        ';window.__UT_RW=' . json_encode($ver('render-worker.js')) . ';window.__UT_RR=' . json_encode($ver('renderer.js')) . ';</script>',
         $html
     );
     $body = $html;

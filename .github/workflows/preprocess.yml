@@ -23,6 +23,8 @@ on:
       - 'web/index.html'
       - 'web/style.css'
       - 'web/game-ui.js'
+      - 'web/renderer.js'
+      - 'web/render-worker.js'
       - 'web/audio.js'
       - 'server/**'
       - '.github/workflows/preprocess.yml'
@@ -42,7 +44,7 @@ env:
 jobs:
   # ------------------------------------------------------------------ PHP resident server check
   php:
-    name: PHP resident server (lint + smoke)
+    name: Web + PHP resident server (lint + smoke)
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -54,6 +56,13 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq php-cli >/dev/null
           php -v | head -1
+
+      - name: Check front-end JS syntax
+        run: |
+          node --check web/renderer.js
+          node --check web/render-worker.js
+          node --check web/game-ui.js
+          node --check server/server.js
 
       - name: Lint server/server.php
         run: php -l server/server.php
@@ -70,6 +79,11 @@ jobs:
           curl -fsS -H 'Accept-Encoding: gzip' -D /tmp/php-hdr.txt -o /dev/null http://127.0.0.1:3199/game.wasm
           grep -qi 'content-encoding: gzip' /tmp/php-hdr.txt
           curl -fsS http://127.0.0.1:3199/ | grep -q 'window.__UT_SERVER__=1'
+          curl -fsS -D /tmp/php-index-hdr.txt -o /dev/null http://127.0.0.1:3199/
+          grep -qi 'cross-origin-opener-policy: same-origin' /tmp/php-index-hdr.txt
+          grep -qi 'cross-origin-embedder-policy: require-corp' /tmp/php-index-hdr.txt
+          curl -fsS http://127.0.0.1:3199/ | grep -q '__UT_RW='
+          curl -fsS http://127.0.0.1:3199/ | grep -q 'renderer.js?v='
           echo "php smoke ok"
           kill %1 2>/dev/null || true
 

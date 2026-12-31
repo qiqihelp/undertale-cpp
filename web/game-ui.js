@@ -1,8 +1,9 @@
-/* game-ui.js — canvas presentation (WebGL + shader post-processing, 2D fallback),
-   input mapping, high-refresh main loop. The game itself is C++ (game.wasm). */
+/* game-ui.js — presentation orchestration (WebGPU compute post / WebGL / 2D fallback, optional
+   offscreen render worker with SharedArrayBuffer double buffering), input mapping and the
+   high-refresh main loop. The game itself is C++26 compiled to WebAssembly (game.wasm). */
 (function () {
   'use strict';
-  var canvas = null, ctx2d = null, img = null, fbPtr = 0, ready = false, lastT = 0;
+  var canvas = null, fbPtr = 0, ready = false, lastT = 0;
   var W = 640, H = 480;
 
   // engine key codes: 0 left, 1 right, 2 up, 3 down, 4 Z, 5 X, 6 Enter, 7 Esc
@@ -29,96 +30,129 @@
   }
 
   // ------------------------------------------------------------------ presentation
-  // WebGL path: the software framebuffer is uploaded as an RGBA texture and drawn with a
-  // full-screen shader that applies vignette + scanline post-processing on the GPU
-  // (C++ skips those two passes when gPostInShader is on -> saves ~0.5 ms/frame).
-  var gl = null, glProg = null, glTex = null, uScan = null, glBuf = null;
-  var useShaderPost = false;
+  // Renderer backends live in renderer.js: WebGPU (texture upload + compute-shader post FX),
+  // WebGL fallback, Canvas2D last resort.  When Worker + OffscreenCanvas + SharedArrayBuffer
+  // are available (cross-origin isolated page), GPU work is moved to render-worker.js and the
+  // framebuffer travels through two SharedArrayBuffer slots — zero structured clone, and the
+  // main thread never touches the GPU API while running the C++ core.
+  var renderer = null, rendererBackend = '', rendererPost = false, rendererWorker = false;
+  var renderBadge = null;
+  var worker = null, wPixels = null, wCtrl = null, wSlots = [true, true], wNeedFull = true;
+  var CTRL_WORDS = 2 + H * 2;
+  var FRAME_TAG = 1000;
+  var UPLOAD_GAP = 2;
+  var dirtyPtr = 0, dirtyWords = null, dirtyBuf = null, fbView = null, fbViewBuf = null, runs = [];
 
-  var VS_SRC = [
-    'attribute vec2 aPos;',
-    'varying vec2 vUv;',
-    'void main(){ vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5); gl_Position = vec4(aPos, 0.0, 1.0); }'
-  ].join('\n');
-  var FS_SRC = [
-    'precision mediump float;',
-    'varying vec2 vUv;',
-    'uniform sampler2D uTex;',
-    'uniform float uScan;',
-    'void main(){',
-    '  vec3 c = texture2D(uTex, vUv).rgb;',
-    '  vec2 px = floor(vUv * vec2(640.0, 480.0));',
-    '  vec2 p = (px + 0.5 - vec2(320.0, 240.0)) / vec2(320.0, 240.0);',
-    '  float d = sqrt(p.x * p.x + p.y * p.y * 0.82);',
-    '  float t = clamp((d - 0.55) / 0.75, 0.0, 1.0);',
-    '  float v = t * t * (3.0 - 2.0 * t);',
-    '  float a = floor(v * 150.0 * 0.85);',
-    '  c *= (255.0 - a) / 255.0;',
-    '  if (uScan > 0.5 && mod(px.y, 2.0) > 0.5) {',
-    '    c = floor((floor(c * 255.0 + 0.5) * 247.0 + 127.0) / 255.0) / 255.0;',
-    '  }',
-    '  gl_FragColor = vec4(c, 1.0);',
-    '}'
-  ].join('\n');
-
-  function compile(type, src) {
-    var s = gl.createShader(type);
-    gl.shaderSource(s, src);
-    gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader');
-    return s;
+  function setRenderBadge() {
+    if (!renderBadge) return;
+    var b = (rendererBackend || '?').toUpperCase();
+    renderBadge.textContent = b + (rendererWorker ? ' · WORKER' : ' · MAIN');
+    renderBadge.title = rendererWorker
+      ? 'OffscreenCanvas render worker + SharedArrayBuffer, ' + b + ' backend'
+      : b + ' backend on the main thread';
   }
 
-  function initGL() {
-    try {
-      var opts = {
-        alpha: false, antialias: false, depth: false, stencil: false,
-        preserveDrawingBuffer: false, powerPreference: 'high-performance', desynchronized: true
+  function workerSupported() {
+    if (/[?&]worker=0\b/.test(location.search)) return false; // diagnostics: force main-thread rendering
+    return typeof Worker !== 'undefined' &&
+      typeof SharedArrayBuffer !== 'undefined' &&
+      typeof OffscreenCanvas !== 'undefined' &&
+      !!(canvas && canvas.transferControlToOffscreen);
+  }
+
+  function initRenderWorker() {
+    return new Promise(function (resolve, reject) {
+      var w = null, off = null;
+      try {
+        var wurl = 'render-worker.js' + (window.__UT_RW ? '?v=' + encodeURIComponent(window.__UT_RW) : '');
+        w = new Worker(wurl);
+        off = canvas.transferControlToOffscreen();
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      var sabPixels = [new SharedArrayBuffer(W * H * 4), new SharedArrayBuffer(W * H * 4)];
+      var sabCtrl = [new SharedArrayBuffer(CTRL_WORDS * 4), new SharedArrayBuffer(CTRL_WORDS * 4)];
+      var settled = false;
+      w.onmessage = function (ev) {
+        var m = ev.data;
+        if (typeof m === 'number') { if (m === 0 || m === 1) wSlots[m] = true; return; }
+        if (!m || typeof m !== 'object') return;
+        if (m.type === 'ready') {
+          if (settled) return;
+          settled = true;
+          worker = w;
+          wPixels = [new Uint8Array(sabPixels[0]), new Uint8Array(sabPixels[1])];
+          wCtrl = [new Int32Array(sabCtrl[0]), new Int32Array(sabCtrl[1])];
+          wSlots = [true, true];
+          wNeedFull = true;
+          rendererBackend = m.backend;
+          rendererPost = !!m.shaderPost;
+          rendererWorker = true;
+          renderer = { backend: m.backend, shaderPost: rendererPost, remote: true };
+          w.onerror = function (e) {
+            if (window.console) console.warn('[render-worker]', e.message || e);
+          };
+          resolve(renderer);
+        } else if (m.type === 'error') {
+          if (settled) return;
+          settled = true;
+          try { w.terminate(); } catch (e) { /* ignore */ }
+          reject(new Error(m.message || 'render worker error'));
+        }
       };
-      gl = canvas.getContext('webgl', opts) || canvas.getContext('experimental-webgl', opts);
-      if (!gl) return false;
-      var vs = compile(gl.VERTEX_SHADER, VS_SRC), fs = compile(gl.FRAGMENT_SHADER, FS_SRC);
-      glProg = gl.createProgram();
-      gl.attachShader(glProg, vs); gl.attachShader(glProg, fs);
-      gl.linkProgram(glProg);
-      if (!gl.getProgramParameter(glProg, gl.LINK_STATUS)) throw new Error('link');
-      gl.useProgram(glProg);
-      glBuf = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, glBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-      var aPos = gl.getAttribLocation(glProg, 'aPos');
-      gl.enableVertexAttribArray(aPos);
-      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
-      glTex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, glTex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      gl.uniform1i(gl.getUniformLocation(glProg, 'uTex'), 0);
-      uScan = gl.getUniformLocation(glProg, 'uScan');
-      gl.viewport(0, 0, W, H);
-      return true;
-    } catch (e) {
-      gl = null;
-      return false;
+      w.onerror = function (ev) {
+        if (settled) return;
+        settled = true;
+        try { w.terminate(); } catch (e) { /* ignore */ }
+        reject(new Error(ev.message || 'render worker failed to start'));
+      };
+      w.postMessage({
+        type: 'init',
+        canvas: off,
+        W: W, H: H,
+        pixels: sabPixels,
+        ctrl: sabCtrl,
+        noGpu: /[?&]webgpu=0\b/.test(location.search),
+        rendererUrl: 'renderer.js' + (window.__UT_RR ? '?v=' + encodeURIComponent(window.__UT_RR) : '')
+      }, [off]);
+    });
+  }
+
+  async function initRenderer() {
+    if (workerSupported()) {
+      try {
+        await initRenderWorker();
+        return;
+      } catch (e) {
+        if (window.console) console.warn('[render] worker path unavailable, falling back to main thread:', e && e.message ? e.message : e);
+        // a transferred canvas can never get a 2D/WebGL context back — swap in a fresh <canvas>
+        try {
+          var old = canvas;
+          var neu = old.cloneNode(false);
+          old.parentNode.replaceChild(neu, old);
+          canvas = neu;
+        } catch (e2) { /* ignore */ }
+        worker = null;
+      }
     }
+    if (typeof UTRenderer === 'undefined') throw new Error('renderer.js not loaded');
+    renderer = await UTRenderer.create(canvas, W, H, { noGpu: /[?&]webgpu=0\b/.test(location.search) });
+    if (!renderer) throw new Error('no renderer backend available');
+    rendererBackend = renderer.backend;
+    rendererPost = !!renderer.shaderPost;
+    rendererWorker = false;
+    window.__UT_R = renderer;
   }
 
   // Only the row runs that actually changed since the previous frame are uploaded
   // (the C++ core computes the difference in game_dirty_runs()). Text blinking, the
   // menu heart and slow fades now cost a few KB of texture traffic instead of 1.2 MB.
-  var UPLOAD_GAP = 2;
-  var dirtyPtr = 0, dirtyWords = null, dirtyBuf = null, fbView = null, fbViewBuf = null;
-  var runs = [], subCache = {}, subBuf = null;
   function ensureViews() {
     var b = Module.HEAPU8.buffer;
     if (fbViewBuf !== b) {
       fbView = new Uint8Array(b, fbPtr, W * H * 4);
       fbViewBuf = b;
-      subCache = {};
     }
     if (dirtyBuf !== b) {
       dirtyPtr = Module._game_dirty_runs();
@@ -126,68 +160,86 @@
       dirtyBuf = b;
     }
   }
-  function subView(y0, rows) {
-    var k = (y0 << 10) | rows;
-    var v = subCache[k];
-    if (!v) { v = fbView.subarray(y0 * W * 4, (y0 + rows) * W * 4); subCache[k] = v; }
-    return v;
+
+  function collectRuns() {
+    runs.length = 0;
+    var count = Module._game_dirty_count() | 0;
+    if (count <= 0) return 0;
+    var s = dirtyWords[0] | 0, e = dirtyWords[1] | 0;
+    for (var i = 1; i < count; i++) {
+      var s2 = dirtyWords[i * 2] | 0, e2 = dirtyWords[i * 2 + 1] | 0;
+      if (s2 - e <= UPLOAD_GAP) { e = e2; }
+      else { runs.push(s, e); s = s2; e = e2; }
+    }
+    runs.push(s, e);
+    return runs.length >> 1;
   }
+
   function present() {
-    var full = true;
-    if (Module._game_dirty_count) {
-      var count = Module._game_dirty_count() | 0;
-      if (count === 0) {
-        if (gl) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    ensureViews();
+    var hasDirtyApi = !!Module._game_dirty_count;
+    if (worker) {
+      // double-buffered SharedArrayBuffer handshake: never overwrite a slot the worker is reading
+      var slot = wSlots[0] ? 0 : (wSlots[1] ? 1 : -1);
+      if (slot < 0) {
+        // both slots in flight — resync with a full frame as soon as the worker acknowledges one
+        wNeedFull = true;
         return;
       }
-      if (count > 0) {
-        ensureViews();
-        full = false;
-        runs.length = 0;
-        var s = dirtyWords[0] | 0, e = dirtyWords[1] | 0;
-        for (var i = 1; i < count; i++) {
-          var s2 = dirtyWords[i * 2] | 0, e2 = dirtyWords[i * 2 + 1] | 0;
-          if (s2 - e <= UPLOAD_GAP) { e = e2; }
-          else { runs.push(s, e); s = s2; e = e2; }
-        }
-        runs.push(s, e);
-      }
-    }
-    if (gl) {
-      if (full) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, fbView || (ensureViews(), fbView));
-      else {
-        for (var r = 0; r < runs.length; r += 2) {
-          var y0 = runs[r], rows = runs[r + 1] - y0;
-          if (rows <= 0) continue;
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y0, W, rows, gl.RGBA, gl.UNSIGNED_BYTE, subView(y0, rows));
-        }
-      }
-      if (uScanDirty) { gl.uniform1f(uScan, scanOn ? 1.0 : 0.0); uScanDirty = false; }
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    } else {
-      var v2 = fbView || (ensureViews(), fbView);
-      if (full) {
-        img.data.set(v2);
-        ctx2d.putImageData(img, 0, 0);
+      var mode = 0;
+      if (wNeedFull || !hasDirtyApi) {
+        mode = 2;
+        wPixels[slot].set(fbView);
+        wNeedFull = false;
       } else {
-        for (var r2 = 0; r2 < runs.length; r2 += 2) {
-          var a = runs[r2], b2 = runs[r2 + 1];
-          img.data.set(v2.subarray(a * W * 4, b2 * W * 4), a * W * 4);
-          ctx2d.putImageData(img, 0, 0, 0, a, W, b2 - a);
+        var count = Module._game_dirty_count() | 0;
+        if (count > 0) {
+          collectRuns();
+          var total = 0;
+          for (var t = 0; t < runs.length; t += 2) total += runs[t + 1] - runs[t];
+          if (total >= H * 0.55) {
+            mode = 2;
+            wPixels[slot].set(fbView);
+          } else {
+            mode = 1;
+            var px = wPixels[slot], ctrl = wCtrl[slot], n = runs.length >> 1;
+            for (var k = 0; k < n; k++) {
+              var y0 = runs[k * 2], y1 = runs[k * 2 + 1];
+              px.set(fbView.subarray(y0 * W * 4, y1 * W * 4), y0 * W * 4);
+              ctrl[2 + k * 2] = y0;
+              ctrl[3 + k * 2] = y1;
+            }
+            ctrl[1] = n;
+          }
         }
       }
+      // mode 0 still wakes the worker so it redraws the existing texture into the swapchain
+      Atomics.store(wCtrl[slot], 0, mode);
+      wSlots[slot] = false;
+      worker.postMessage(FRAME_TAG + slot);
+      return;
     }
+    if (!renderer) return;
+    if (!hasDirtyApi) { renderer.present(fbView, null, true); return; }
+    var c2 = Module._game_dirty_count() | 0;
+    if (c2 === 0) { renderer.present(fbView, null, false); return; }
+    collectRuns();
+    renderer.present(fbView, runs, false);
   }
 
   // ------------------------------------------------------------------ flags / badge
-  var scanOn = true, showFps = true, mode165 = true, uScanDirty = true;
+  var scanOn = true, showFps = true, mode165 = true;
   var badge = null, frames = 0, fpsWinStart = 0, curFps = 0;
 
   function applyFlags() {
     if (!Module._game_video_flags) return;
     var f = Module._game_video_flags();
     var sc = !!(f & 1);
-    if (sc !== scanOn) { scanOn = sc; uScanDirty = true; }
+    if (sc !== scanOn) {
+      scanOn = sc;
+      if (worker) worker.postMessage({ type: 'flags', scan: scanOn });
+      else if (renderer && renderer.setScan) renderer.setScan(scanOn);
+    }
     var sf = !!(f & 2);
     mode165 = !!(f & 4);
     if (badge) badge.style.display = sf ? '' : 'none';
@@ -283,23 +335,27 @@
     pump();
   }
 
-  function start() {
+  async function start() {
     canvas = document.getElementById('screen');
     badge = document.getElementById('fpsbadge');
+    renderBadge = document.getElementById('renderbadge');
     Module._game_init();
     fbPtr = Module._game_fb();
-    useShaderPost = initGL();
-    if (useShaderPost) {
-      if (Module._game_set_post) Module._game_set_post(1);
-    } else {
-      ctx2d = canvas.getContext('2d', { alpha: false });
-      img = ctx2d.createImageData(W, H);
-    }
+    await initRenderer();
+    // WebGPU compute / WebGL shader does vignette + scanlines on the GPU -> C++ skips them
+    if (Module._game_set_post) Module._game_set_post(rendererPost ? 1 : 0);
     ready = true;
     fit();
     var ld = document.getElementById('loading');
     if (ld) ld.classList.add('hidden');
     applyFlags();
+    setRenderBadge();
+    window.__UT_RENDER = {
+      backend: rendererBackend,
+      worker: rendererWorker,
+      shaderPost: rendererPost,
+      crossOriginIsolated: !!window.crossOriginIsolated
+    };
     startTimer();
     if (!rafId) rafId = requestAnimationFrame(rafLoop);
     setTimeout(supervisor, 150);
@@ -443,12 +499,11 @@
     },
     onRuntimeInitialized: function () {
       loadAssets(function () {
-        try { start(); }
-        catch (err) {
+        start().catch(function (err) {
           console.error(err);
           var sub = document.querySelector('#loading .load-sub');
           if (sub) sub.textContent = '初始化失败：' + err;
-        }
+        });
       });
     }
   };

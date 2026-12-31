@@ -171,6 +171,10 @@ body::after {
   color: #a9f5b6; background: rgba(10, 84, 46, .35); border: 1px solid rgba(130, 255, 170, .35);
   padding: 5px 8px; border-radius: 6px; line-height: 1; text-shadow: 0 0 8px rgba(120, 255, 150, .35);
 }
+.fps.gpu {
+  color: #9fd7ff; background: rgba(12, 60, 110, .35); border-color: rgba(120, 200, 255, .35);
+  text-shadow: 0 0 8px rgba(120, 200, 255, .35);
+}
 @media (max-width: 640px) {
   .rightbits { gap: 8px; }
   .fps { font-size: 8px; padding: 4px 6px; }

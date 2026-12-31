@@ -230,7 +230,7 @@ async function getVariants(abs) {
 
 // Warm the pre-compression cache in the background right after boot.
 async function warmCompression() {
-  const names = ['index.html', 'style.css', 'game-ui.js', 'audio.js', 'game.js', 'game.wasm', 'assets.bin', 'cjk.bin'];
+  const names = ['index.html', 'style.css', 'renderer.js', 'render-worker.js', 'game-ui.js', 'audio.js', 'game.js', 'game.wasm', 'assets.bin', 'cjk.bin'];
   let t0 = Date.now();
   for (const n of names) {
     const p = webFile(n);
@@ -326,6 +326,9 @@ async function serveFile(req, res, abs, url) {
 
 const server = http.createServer(async (req, res) => {
   try {
+    // cross-origin isolation unlocks SharedArrayBuffer + the OffscreenCanvas render worker
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     const u = new URL(req.url, 'http://localhost');
     let p = decodeURIComponent(u.pathname);
 
@@ -365,9 +368,11 @@ const server = http.createServer(async (req, res) => {
       let html = fs.readFileSync(webFile('index.html'), 'utf8');
       html = html.replace('href="style.css"', 'href="' + tag('style.css') + '"');
       html = html.replace('src="audio.js"', 'src="' + tag('audio.js') + '"');
+      html = html.replace('src="renderer.js"', 'src="' + tag('renderer.js') + '"');
       html = html.replace('src="game-ui.js"', 'src="' + tag('game-ui.js') + '"');
       html = html.replace('src="game.js"', 'src="' + tag('game.js') + '"');
-      html = html.replace('<head>', '<head>\n  <script>window.__UT_SERVER__=1;window.__UT_W=' + JSON.stringify(ver('game.wasm')) + ';</script>');
+      html = html.replace('<head>', '<head>\n  <script>window.__UT_SERVER__=1;window.__UT_W=' + JSON.stringify(ver('game.wasm')) +
+        ';window.__UT_RW=' + JSON.stringify(ver('render-worker.js')) + ';window.__UT_RR=' + JSON.stringify(ver('renderer.js')) + ';</script>');
       const body = Buffer.from(html);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': body.length, 'Cache-Control': 'no-cache' });
       res.end(req.method === 'HEAD' ? undefined : body);

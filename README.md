@@ -3,6 +3,7 @@
 一个用 **纯 C++26** 编写核心逻辑与渲染、通过 **Emscripten 编译为 WebAssembly** 在浏览器中运行的《传说之下》风格网页游戏。
 全部画面由自研的**软件像素渲染器**逐帧光栅化到 640×480 帧缓冲，全部音乐与音效由浏览器 **Web Audio** 实时合成——**不含任何原版素材**，是对原作的一封情书。
 资源预处理与托管同时提供 **Node.js** 与 **PHP** 两套等价的常驻服务端（同一套 `/api/manifest`、压缩、缓存与后台重烘焙语义）。
+渲染层默认走 **WebGPU**（Compute Shader 后处理 + 纹理脏行上传），并由 **OffscreenCanvas 渲染 Worker + SharedArrayBuffer 双缓冲**把呈现阶段整体搬离主线程；WebGPU 不可用时逐级回退到 WebGL / Canvas2D。
 
 > 非官方、非商业的同人致敬作品。UNDERTALE 原作、角色与世界观归 Toby Fox 所有。
 
@@ -72,7 +73,7 @@ GitHub Actions 现在也是**资源预处理端**，与 `server/server.js`、`se
 
 ### 方式 B：任意静态服务器
 
-`web/` 也可作为纯静态站点托管（检测不到服务器标识时自动回退到相对路径资源，不产生额外请求）：
+`web/` 也可作为纯静态站点托管（检测不到服务器标识时自动回退到相对路径资源，不产生额外请求；由于没有 COOP/COEP 响应头，`SharedArrayBuffer` 不可用，会自动使用主线程 WebGPU/WebGL/2D 渲染）：
 
 ```bash
 cd web && python3 -m http.server 8000
@@ -90,6 +91,32 @@ cd web && python3 -m http.server 8000
 | 触屏按钮 | 窄屏或触屏设备上自动显示虚拟方向键 + Z / X |
 
 ---
+
+### 本次更新（WebGPU Compute + 渲染 Worker + SharedArrayBuffer）
+
+按“渲染交给 GPU、逻辑交给 Wasm、多线程 + 零拷贝”的方案重构了前端呈现层（游戏逻辑仍为 C++26 → Wasm，未改动玩法）：
+
+| 层级 | 实现 | 文件 |
+| --- | --- | --- |
+| GPU 呈现 | **WebGPU**：软件帧缓冲的脏行用 `queue.writeTexture` 写入 `rgba8unorm` 源纹理；每帧一个 **Compute Shader**（`@workgroup_size(8,8)`）读取源纹理，在 GPU 上完成暗角（vignette）与扫描线后处理并写入 storage texture；再由一个全屏三角形 render pipeline 以 nearest 采样呈现到画布。帧缓冲与后处理参数都没变时自动跳过 compute pass | `web/renderer.js` |
+| 逻辑层 | **C++26 → Wasm**（`-O3 -flto -msimd128`）：逻辑、战斗、软件光栅化、帧差分全部留在 Wasm 内，无 JS 逻辑瓶颈、无 GC 停顿 | `src/*.cpp`、`web/game.wasm` |
+| 多线程 | **Render Worker**：`canvas.transferControlToOffscreen()` 后，WebGPU 设备、compute pass、呈现与调度都在独立 Worker 线程；主线程只跑 C++ 帧 + 音频 + 输入 | `web/render-worker.js` |
+| 零拷贝 | 两个 **SharedArrayBuffer** 帧槽（640×480×4）做双缓冲，主线程把脏行 `TypedArray.set` 进 SAB，用 `Int32Array` 控制块（`Atomics.store/load`）传脏行区间；`postMessage` 每帧只发一个数字唤醒标签，不序列化像素。Worker 处理完回传槽号 ack；两槽都在途时下一帧自动整帧重同步，绝不撕裂 | `web/game-ui.js`、`web/render-worker.js` |
+| 跨源隔离 | Node / PHP 常驻服务器为所有响应加 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: require-corp`，启用 `crossOriginIsolated` 与 `SharedArrayBuffer` | `server/server.js`、`server/server.php` |
+| 逐级回退 | WebGPU → WebGL（GLSL 片元后处理）→ Canvas2D（C++ 自己画暗角/扫描线）；Worker/SAB 不可用时（例如纯静态托管没有 COOP/COEP）自动退回主线程渲染，画面与操作完全一致 | `web/renderer.js` |
+| 状态可见 | 顶栏新增渲染徽标：`WEBGPU · WORKER` / `WEBGL · WORKER` / `2D · WORKER` / `… · MAIN`；`window.__UT_RENDER` 可查 backend/worker/shaderPost；`?worker=0`、`?webgpu=0` 可强制回退做诊断 | `web/index.html`、`web/game-ui.js` |
+
+沙箱实测（AMD EPYC 9K65 + Chrome 156 + Xvfb 下的 **SwiftShader 软件 WebGPU**，非真实 GPU）：
+
+| 路径 | 后端 / 线程 | 实测帧率 |
+| --- | --- | --- |
+| 默认（WebGPU + Worker + SAB） | `WEBGPU · WORKER`（compute post） | **155–160 FPS**（标题 / 雪镇 / 战斗冒烟） |
+| `?worker=0` 主线程 WebGPU | `WEBGPU · MAIN` | 111–116 FPS |
+| `?webgpu=0` Worker WebGL | `WEBGL · WORKER` | 165 FPS |
+| 无 WebGPU 的无头环境 | `2D · WORKER`（C++ post） | 165 FPS |
+| 纯静态托管（无 COOP/COEP） | `2D · MAIN` | 165 FPS |
+
+> 说明：本作是 640×480 的像素风回合制游戏，没有上万实体/流体模拟，因此没有引入 `@weed.js/engine`、`three-avbd` 之类的通用引擎；Compute Shader 承担全屏后处理（每帧 307,200 像素），核心模拟与光栅化仍在 C++26 Wasm 中完成。WebGPU 路径下由软件适配器测得 155–160 FPS，真实 GPU 会进一步降低呈现开销。
 
 ### 本次更新（PHP 常驻资源端）
 
@@ -163,7 +190,7 @@ SNOWDIN（Papyrus 登场）─▶ PAPYRUS 决战 ─▶ HALL（最后走廊 / Sa
 | 战斗系统 | `src/battle.h/.cpp` | 五阶段行动框动画、子弹系统（颗粒/火球/骨头/冲击波/平台）、SOUL 物理（含蓝心多方向重力与平台碰撞）、事件时间轴脚本、伤害与 KR、闪避无敌帧、胜负与重试；**真刀劈砍**：超高伤害、交叉刀光 / 冲击环 / 刀痕 / 火花 / 拖尾、真刀 HUD、Sans 与 Toriel 的击杀演出 |
 | 场景总控 | `src/game.h/.cpp` | 场景状态机、转场淡入淡出、标题/选项/制作人员、旁白、Flowey 教学、**可自由走动的三张地图（2D 移动 / 纵深缩放 / 脚印 / 调查与隐藏真刀）**、结局滚动 |
 | 资源常驻服务 | `server/server.js`、`server/server.php`、`package.json` | 双实现单端口常驻：Node（`fs.watch` + 内存压缩缓存）与 PHP（内置服务器 router + 轮询 + 磁盘压缩缓存），都提供后台自动重烘焙、Brotli/gzip、ETag/304、manifest、健康检查 |
-| 脏行增量上传 | `src/main.cpp` + `web/game-ui.js` | C++ 帧差分得到变化行区间；WebGL 只对变化行 `texSubImage2D`，2D 回退只对变化区 `putImageData` |
+| 渲染呈现 | `web/renderer.js`、`web/render-worker.js`、`web/game-ui.js` | **WebGPU**：脏行 `writeTexture` + **Compute Shader** 后处理（暗角/扫描线）+ 全屏三角形 nearest 呈现；**OffscreenCanvas Render Worker** + **SharedArrayBuffer 双缓冲** + `Atomics` 控制块零拷贝传帧；回退 WebGL / 2D；`src/main.cpp` 帧差分得到脏行区间 |
 | 入口 | `src/main.cpp` | `game_init / game_frame / game_key / game_fb / game_assets_load / game_cjk_load / game_dirty_*` 导出 |
 
 ### 前端
@@ -172,7 +199,9 @@ SNOWDIN（Papyrus 登场）─▶ PAPYRUS 决战 ─▶ HALL（最后走廊 / Sa
 | --- | --- |
 | `web/index.html` | 页面结构：标题栏、画框、Canvas、Loading、图例与触屏按键 |
 | `web/style.css` | 暗紫星夜主题、画框光晕、加载动画、响应式布局（≤640px 自动切换触屏布局） |
-| `web/game-ui.js` | Keyboard → 引擎键码映射、自适应缩放、**WebGL 呈现**（RGBA 纹理 + 脏行 `texSubImage2D` + 全屏着色器完成暗角/扫描线，零每帧分配）、165 FPS 自适应调度（可切回 VSYNC）、FPS 徽标、2D Canvas 自动回退、manifest 资源加载 |
+| `web/game-ui.js` | Keyboard → 引擎键码映射、自适应缩放、渲染器编排（优先 Render Worker + SAB 双缓冲，失败回退主线程）、165 FPS 自适应调度（可切回 VSYNC）、FPS / 渲染徽标、manifest 资源加载、资源失败重试 |
+| `web/renderer.js` | 三种呈现后端：**WebGPU**（compute-shader 后处理 + render pipeline）、WebGL（GLSL 后处理）、Canvas2D；主线程与 Worker 共用 |
+| `web/render-worker.js` | 专用渲染 Worker：持有 OffscreenCanvas 与 GPU 设备，读取 SAB 控制块/像素槽，调用对应后端呈现并回传槽号 ack |
 | `web/audio.js` | Web Audio 芯片音乐合成器：3 声道音符序列 + 鼓组（kick/snare/hat）、11 首原创致敬曲目、27 种音效、6 种对话音色；`setInterval` 前瞻 0.28s 调度 |
 
 ### 性能：资源预处理全部放在服务器 / 构建机
@@ -279,7 +308,10 @@ undertale-cpp/
 │   ├── main.cpp  engine.*  art.*  audio.h  dialogue.*  battle.*  game.*  i18n.*
 │   └── font_data.h
 └── web/                   # 可直接部署的静态站点
-    ├── index.html  style.css  game-ui.js  audio.js
+    ├── index.html  style.css  audio.js
+    ├── game-ui.js            # 渲染编排 / SAB 双缓冲 / 调度 / 输入 / 资源加载
+    ├── renderer.js           # WebGPU compute + WebGL + 2D 后端
+    ├── render-worker.js      # OffscreenCanvas 渲染 Worker
     ├── game.js  game.wasm    # Emscripten 产物
     ├── assets.bin  cjk.bin   # 预渲染背景 + 中文位图字集
     └── fonts/                # 页面标题字体
