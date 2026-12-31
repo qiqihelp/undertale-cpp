@@ -2,6 +2,7 @@
 
 一个用 **纯 C++26** 编写核心逻辑与渲染、通过 **Emscripten 编译为 WebAssembly** 在浏览器中运行的《传说之下》风格网页游戏。
 全部画面由自研的**软件像素渲染器**逐帧光栅化到 640×480 帧缓冲，全部音乐与音效由浏览器 **Web Audio** 实时合成——**不含任何原版素材**，是对原作的一封情书。
+资源预处理与托管同时提供 **Node.js** 与 **PHP** 两套等价的常驻服务端（同一套 `/api/manifest`、压缩、缓存与后台重烘焙语义）。
 
 > 非官方、非商业的同人致敬作品。UNDERTALE 原作、角色与世界观归 Toby Fox 所有。
 
@@ -34,16 +35,39 @@ npm start                         # 等价于 node server/server.js
 - **内存压缩缓存**：启动后后台预热所有资源的 Brotli / gzip 变体并常驻内存，按 `Accept-Encoding` 直接下发。
 - **容错**：任一步骤失败都会保留上一版产物继续服务，并在 `/api/health` 与日志中给出原因。
 
+### 方式 A2：PHP 常驻资源服务器（`server/server.php`）
+
+`server/server.php` 是**与 `server/server.js` 完全对等的 PHP 8.1+ 实现**，零依赖、无需 Composer，直接跑在 PHP 内置 Web 服务器上，同样承担资源预处理端与静态托管：
+
+```bash
+php -S 0.0.0.0:3000 server/server.php          # 或 npm run start:php
+# 生产并发可开多个 worker：
+PHP_CLI_SERVER_WORKERS=4 php -S 0.0.0.0:3000 server/server.php
+# 浏览器打开 http://localhost:3000
+```
+
+| 能力 | PHP 端行为 |
+| --- | --- |
+| 路由 | `server.php` 就是内置服务器的 router：`/`、`/res/*`、`/api/*` 全部自行处理，不依赖 rewrite；`web/` 之外的文件不可访问 |
+| API | `/api/manifest`、`/api/health`（额外返回 `engine: "php 8.3.x"`）、`POST /api/reprocess`，字段与 Node 版一致 |
+| 后台重烘焙 | 首次请求或每 2 秒轮询一次 `src/`、`tools/` 的 mtime；缺失/过期时 `exec` 拉起独立 PHP worker（`php server/server.php --worker <reason>`），在 `server/cache/php/` 里编译 `tools/bake.cpp`（自动探测 `clang++ -std=c++26` / `--gcc-install-dir`，回退 C++23）、运行 `tools/bake_font.py`，完成后原子替换 `web/assets.bin`、`web/cjk.bin` 并更新版本号 |
+| 压缩 | 有 Brotli 扩展/CLI 时用 Brotli，否则使用 `gzencode`（gzip level 6）；压缩结果按内容 ETag 缓存在 `server/cache/php/compressed/`，磁盘缓存命中后直接 `readfile` |
+| 缓存策略 | 与 Node 版相同：只有 `?v=<当前内容哈希前 10 位>` 才返回 `public, max-age=31536000, immutable`，裸 URL / 过期 `?v=` 一律 `no-cache`，支持 `ETag` / `304` |
+| 失败保护 | worker 用 `flock` 串行化；编译/烘焙失败保留旧产物，原因写入 `/api/health` 与 `server/cache/php/bake.log`；超过 240 秒的僵死状态自动解除 |
+
+> 同一套页面可以任意在 Node 与 PHP 两种模式间切换；`web/game-ui.js` 只依赖 `/api/manifest` 与服务器注入的 `window.__UT_SERVER__`，两者产物逐字节一致。
+
 ### 方式 C：GitHub Actions 预处理端（AMD EPYC 9V45）
 
 仓库：<https://github.com/qiqihelp/undertale-cpp> · 工作流：`.github/workflows/preprocess.yml`
 
-GitHub Actions 现在也是**资源预处理端**，与 `server/server.js` 并列：
+GitHub Actions 现在也是**资源预处理端**，与 `server/server.js`、`server/server.php` 并列：
 
 - **必须刷到 AMD EPYC 9V45**：GitHub 托管 `ubuntu-24.04` 的 CPU 池是混合的（EPYC 7763 / 9V74 / 9V45、Xeon 6975P / 8573C …）。工作流一次拉起 **32 个并行 shard**，每个先读 `/proc/cpuinfo`；不是 `AMD EPYC 9V45` 的 shard 直接绿色跳过，不占用编译时间；命中的 shard 才安装工具链并执行 `./build.sh`（Clang 18 + Emscripten 3.1.61 的 `-std=c++26`，现场重新烘焙 `assets.bin` / `cjk.bin` 并编译 `game.js` / `game.wasm`）。
 - **产物回写仓库**：`collect` 任务汇总各 shard 的上传产物，校验 `build-info.json` 中确实为 `EPYC 9V45` 后，把 `web/game.js`、`web/game.wasm`、`web/assets.bin`、`web/cjk.bin`、`web/build-info.json` 与 `web/fonts/*.ttf` 提交回 `main`（提交带 `[skip ci]`，不会循环触发）。
 - **如果 32 个 shard 全没刷中**：`collect` 会明确报错 `None of the runners landed on AMD EPYC 9V45`，在 Actions 页面点 **Re-run all jobs** 重新掷骰即可（单次命中概率约 99.6%）。
 - **可追溯**：`web/build-info.json` 记录 CPU 型号、runner 名、run id、提交与时间；常驻服务器的 `/api/manifest` 与 `/api/health` 会把它作为 `preprocessor` 字段一并返回。
+- **PHP 检查任务**：每次触发还会跑一个独立的 `php` job：`php -l server/server.php`，启动 `PHP_CLI_SERVER_WORKERS=4 php -S … server/server.php` 做健康检查 / manifest / gzip / 注入标记的冒烟测试。
 - **触发方式**：`main` 上改动 `src/**`、`tools/**`、`build.sh`、`web/index.html`、`web/style.css`、`web/game-ui.js`、`web/audio.js`、`server/**` 或工作流文件会自动触发；也可以在 Actions 页手动 **Run workflow**。
 
 ### 方式 B：任意静态服务器
@@ -54,7 +78,7 @@ GitHub Actions 现在也是**资源预处理端**，与 `server/server.js` 并�
 cd web && python3 -m http.server 8000
 ```
 
-任何静态服务器都可以（`npx serve web`、`php -S localhost:8000 -t web` 等）。首次按键后音频解锁（浏览器自动播放策略）。
+任何静态服务器都可以（`npx serve web`、`python3 -m http.server` 等）；注意 `php -S localhost:8000 -t web` 只是纯静态托管，想要 PHP 端负责资源预处理请用上面的 `php -S 0.0.0.0:3000 server/server.php`。首次按键后音频解锁（浏览器自动播放策略）。
 
 ### 操作
 
@@ -66,6 +90,13 @@ cd web && python3 -m http.server 8000
 | 触屏按钮 | 窄屏或触屏设备上自动显示虚拟方向键 + Z / X |
 
 ---
+
+### 本次更新（PHP 常驻资源端）
+
+- 新增 `server/server.php`：PHP 8.1+ 的常驻资源服务器（PHP 内置服务器 router），与 `server/server.js` 功能对等——`/api/manifest`、`/api/health`、`POST /api/reprocess`、内容哈希 `?v=` 缓存策略、`ETag/304` 条件请求、gzip（有 Brotli 时自动升级）压缩磁盘缓存、`index.html` 版本化注入。
+- PHP 同样是**资源预处理端**：轮询 `src/`、`tools/` 变化，后台拉起 `php server/server.php --worker`，自动挑选 C++26 编译器重新编译 `tools/bake.cpp` 并运行 `tools/bake_font.py`，原子替换 `web/assets.bin`、`web/cjk.bin`。
+- `package.json` 新增 `npm run start:php` 与 `npm run lint:php`；`build.sh` 在检测到 `php` 时自动执行 `php -l`；GitHub Actions 工作流新增独立的 `php` 检查 job（lint + 冒烟测试）；页面顶栏技术标识更新为 `C++26 → WebAssembly · PHP`。
+- 实测：`php -S` 下浏览器加载、`/api/manifest` 资源命中、gzip 压缩（`game.wasm` 380KB → 127KB、`cjk.bin` 2.7MB → 594KB）、`POST /api/reprocess` 后台重烘焙（4.8 秒，产物与仓库逐字节一致）全部通过。
 
 ### 本次更新（字体全变问号修复 + C++26）
 
@@ -131,7 +162,7 @@ SNOWDIN（Papyrus 登场）─▶ PAPYRUS 决战 ─▶ HALL（最后走廊 / Sa
 | 对话系统 | `src/dialogue.h/.cpp` | 打字机、角色音色 blip、头像框、名牌、回调 |
 | 战斗系统 | `src/battle.h/.cpp` | 五阶段行动框动画、子弹系统（颗粒/火球/骨头/冲击波/平台）、SOUL 物理（含蓝心多方向重力与平台碰撞）、事件时间轴脚本、伤害与 KR、闪避无敌帧、胜负与重试；**真刀劈砍**：超高伤害、交叉刀光 / 冲击环 / 刀痕 / 火花 / 拖尾、真刀 HUD、Sans 与 Toriel 的击杀演出 |
 | 场景总控 | `src/game.h/.cpp` | 场景状态机、转场淡入淡出、标题/选项/制作人员、旁白、Flowey 教学、**可自由走动的三张地图（2D 移动 / 纵深缩放 / 脚印 / 调查与隐藏真刀）**、结局滚动 |
-| 资源常驻服务 | `server/server.js`、`package.json` | Node 单端口常驻：源码监听自动重烘焙、Brotli/gzip 内存压缩缓存、ETag/304、manifest、健康检查 |
+| 资源常驻服务 | `server/server.js`、`server/server.php`、`package.json` | 双实现单端口常驻：Node（`fs.watch` + 内存压缩缓存）与 PHP（内置服务器 router + 轮询 + 磁盘压缩缓存），都提供后台自动重烘焙、Brotli/gzip、ETag/304、manifest、健康检查 |
 | 脏行增量上传 | `src/main.cpp` + `web/game-ui.js` | C++ 帧差分得到变化行区间；WebGL 只对变化行 `texSubImage2D`，2D 回退只对变化区 `putImageData` |
 | 入口 | `src/main.cpp` | `game_init / game_frame / game_key / game_fb / game_assets_load / game_cjk_load / game_dirty_*` 导出 |
 
@@ -150,7 +181,7 @@ SNOWDIN（Papyrus 登场）─▶ PAPYRUS 决战 ─▶ HALL（最后走廊 / Sa
 - 战斗背景的**常驻色调层与底部渐变**、标题画面的**花丛暖光**都已并入静态层烘焙——此前它们每帧要做两次全屏填充 + 30 次大半径辉光。
 - `tools/bake_font.py` 扫描源码中的全部汉字，用 Noto Sans CJK SC 光栅化成 16/20/24/32px 四级灰度位图图集 `web/cjk.bin`（645 字，2.7 MB，Brotli 后约 563 KB），浏览器零字体加载。
 - 运行时只 `blitBaked()` 整屏 `memcpy` 贴图（约 1.2 MB），动态层仅保留星空闪烁、流星、花瓣、飘雪、尘埃等少量元素。
-- 常驻服务器启动后还会把 `assets.bin` / `cjk.bin` / `game.wasm` 等预压缩成 Brotli（资源体积降到约 1/40）并常驻内存。
+- 常驻服务器启动后还会把 `assets.bin` / `cjk.bin` / `game.wasm` 等预压缩：Node 版用 Brotli 常驻内存，PHP 版优先 Brotli、否则 gzip 并缓存到 `server/cache/php/compressed/`（资源体积降到约 1/40）。
 
 ### 性能：面向手机的渲染热路径重写
 
@@ -234,10 +265,11 @@ python3 tools/genfont.py
 ```
 undertale-cpp/
 ├── build.sh               # 一键编译（资源预处理 + 中文图集 + WASM）
-├── package.json           # npm start → node server/server.js
+├── package.json           # npm start → node server/server.js；npm run start:php → PHP 内置服务器
 ├── fonts/                 # 开源字体（OFL）
 ├── server/
-│   └── server.js          # 常驻资源服务器（零依赖）：自动重烘焙、监听、压缩缓存、manifest、静态托管
+│   ├── server.js          # 常驻资源服务器（Node，零依赖）：自动重烘焙、监听、压缩缓存、manifest、静态托管
+│   └── server.php         # 常驻资源服务器（PHP 8.1+，router + 后台 worker）：与 Node 版等价
 ├── .github/workflows/       # preprocess.yml：GitHub Actions 预处理端（刷 EPYC 9V45 后烘焙资源并回写）
 ├── tools/
 │   ├── genfont.py         # TTF → 英文位图字体数据

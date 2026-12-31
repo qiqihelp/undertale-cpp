@@ -1,6 +1,7 @@
 name: Preprocess on AMD EPYC 9V45
 
-# GitHub Actions is the SECOND resource pre-processing endpoint next to server/server.js:
+# GitHub Actions is the SECOND resource pre-processing endpoint next to server/server.js and the
+# PHP twin server/server.php:
 #   - it rolls a pool of fresh ubuntu-24.04 runners until it lands on an AMD EPYC 9V45;
 #   - only the EPYC 9V45 runner compiles the C++26 pre-renderer (tools/bake.cpp -> assets.bin),
 #     bakes the CJK glyph atlas (tools/bake_font.py -> cjk.bin) and builds the WASM core;
@@ -39,6 +40,39 @@ env:
   EMSDK_VERSION: '3.1.61'
 
 jobs:
+  # ------------------------------------------------------------------ PHP resident server check
+  php:
+    name: PHP resident server (lint + smoke)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install PHP CLI
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq php-cli >/dev/null
+          php -v | head -1
+
+      - name: Lint server/server.php
+        run: php -l server/server.php
+
+      - name: Smoke test the PHP resident resource server
+        run: |
+          PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:3199 server/server.php >/tmp/php-server.log 2>&1 &
+          for i in $(seq 1 40); do
+            curl -fsS http://127.0.0.1:3199/api/health >/dev/null 2>&1 && break
+            sleep 0.3
+          done
+          curl -fsS http://127.0.0.1:3199/api/health | php -r '$d=json_decode(stream_get_contents(STDIN), true); if (empty($d["ok"])) { fwrite(STDERR, "health not ok\n"); exit(1); } echo "php health ok: engine=", $d["engine"], " version=", $d["version"], PHP_EOL;'
+          curl -fsS http://127.0.0.1:3199/api/manifest | php -r '$d=json_decode(stream_get_contents(STDIN), true); if (empty($d["resources"]["cjk"])) { fwrite(STDERR, "manifest missing cjk\n"); exit(1); } echo "manifest cjk: ", $d["resources"]["cjk"], PHP_EOL;'
+          curl -fsS -H 'Accept-Encoding: gzip' -D /tmp/php-hdr.txt -o /dev/null http://127.0.0.1:3199/game.wasm
+          grep -qi 'content-encoding: gzip' /tmp/php-hdr.txt
+          curl -fsS http://127.0.0.1:3199/ | grep -q 'window.__UT_SERVER__=1'
+          echo "php smoke ok"
+          kill %1 2>/dev/null || true
+
   # ------------------------------------------------------------------ roll for EPYC 9V45
   roll:
     name: roll ${{ matrix.shard }} (${{ matrix.shard }}/32)

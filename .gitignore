@@ -1,5 +1,6 @@
 build/
 server/.cache/
+server/cache/
 *.tmp
 .DS_Store
 node_modules/

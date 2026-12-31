@@ -2,9 +2,11 @@
   "name": "undertale-cpp-web",
   "version": "1.0.0",
   "private": true,
-  "description": "UNDERTALE fan tribute game — C++26 core compiled to WebAssembly, with a resident Node.js resource server.",
+  "description": "UNDERTALE fan tribute game — C++26 core compiled to WebAssembly, with a resident resource server available in both Node.js and PHP.",
   "scripts": {
-    "start": "node server/server.js"
+    "start": "node server/server.js",
+    "start:php": "php -S 0.0.0.0:3000 server/server.php",
+    "lint:php": "php -l server/server.php"
   },
   "engines": {
     "node": ">=18"

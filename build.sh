@@ -66,3 +66,9 @@ em++ -std=c++26 -O3 -flto -msimd128 \
   -s ASSERTIONS=0 \
   -o web/game.js
 echo "build ok: $(ls -la web/game.js web/game.wasm web/assets.bin web/cjk.bin | awk '{print $5, $9}' | tr '\n' ' ')"
+
+# 4) lint the PHP resident server twin when PHP is available
+if command -v php >/dev/null 2>&1; then
+  echo "[lint] php -l server/server.php"
+  php -l server/server.php
+fi
