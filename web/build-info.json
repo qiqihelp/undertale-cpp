@@ -1,0 +1,8 @@
+{
+  "preprocessedBy": "local build.sh (server-side pre-processing endpoint)",
+  "cpu": "AMD EPYC 9K65 192-Core Processor",
+  "builtAt": "2026-12-31T22:30:18.693083+00:00",
+  "standard": "C++26",
+  "wasmCompiler": "em++ 3.1.61 (Clang 19) -std=c++26 -O3 -flto -msimd128",
+  "nativeCompiler": "clang++-18 -std=c++26"
+}

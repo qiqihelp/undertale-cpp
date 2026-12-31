@@ -1,0 +1,272 @@
+// i18n.cpp - English -> Simplified Chinese dictionary.
+// Keys are the exact English sentences used by the game; anything not listed falls back to English.
+// tools/bake_font.py scans this file for every CJK character and bakes a bitmap glyph atlas (web/cjk.bin).
+#include "i18n.h"
+#include <unordered_map>
+
+int gLang = 1;
+
+namespace {
+struct Pair { const char* en; const char* zh; };
+
+static const Pair kDict[] = {
+    // ---------------- title / menus ----------------
+    {"START GAME", "开始游戏"},
+    {"OPTIONS", "选项"},
+    {"CREDITS", "制作人员"},
+    {"A FAN TRIBUTE TO UNDERTALE", "UNDERTALE 同人致敬"},
+    {"ARROWS: MOVE    Z / ENTER: CONFIRM    X: BACK", "方向键：移动    Z / ENTER：确认    X：返回"},
+    {"FAN-MADE / NON-COMMERCIAL", "同人作品 / 非商业用途"},
+    {"MUSIC", "音乐"},
+    {"SOUND EFFECTS", "音效"},
+    {"SCANLINES", "扫描线"},
+    {"LANGUAGE", "语言"},
+    {"FRAME RATE", "帧率上限"},
+    {"SHOW FPS", "显示帧率"},
+    {"BACK", "返回"},
+    {"ON", "开"},
+    {"OFF", "关"},
+    {"ENGLISH", "English"},
+    {"VSYNC", "垂直同步"},
+    {"UP / DOWN: SELECT    Z / LEFT / RIGHT: CHANGE    X: BACK", "↑↓：选择    Z / ←→：切换    X：返回"},
+    {"PRESS Z OR X TO RETURN", "按 Z 或 X 返回"},
+    // ---------------- title credits panel ----------------
+    {"UNDERTALE FAN TRIBUTE", "UNDERTALE 同人致敬"},
+    {"Original game, characters and world created by Toby Fox", "原作游戏、角色与世界观：Toby Fox"},
+    {"This Tribute", "本同人作品"},
+    {"C++26 compiled to WebAssembly", "C++26 编译为 WebAssembly"},
+    {"Software pixel renderer / procedural vector-pixel art", "软件像素渲染器 / 程序化矢量像素美术"},
+    {"From-scratch battle engine / live chiptune synthesizer", "从零编写的战斗引擎 / 实时芯片音乐合成器"},
+    {"Fonts (SIL Open Font License 1.1)", "字体（SIL 开源字体许可 1.1）"},
+    {"Press Start 2P - CodeMan38 / VT323 - Peter Hull", "Press Start 2P · CodeMan38 / VT323 · Peter Hull"},
+    {"All music is an original homage melody,", "全部音乐均为原创致敬旋律，"},
+    {"synthesized live in your own browser.", "由你的浏览器实时合成。"},
+    {"No original UNDERTALE assets are included.", "不包含任何原版 UNDERTALE 素材。"},
+    {"Made with love, for the fans.", "用爱制作，献给所有粉丝。"},
+    {"Thank you for playing. Stay determined.", "感谢游玩。保持决心。"},
+    // ---------------- intro ----------------
+    {"Long ago, two races ruled over Earth:\nHUMANS and MONSTERS.", "很久以前，两个种族统治着地球：\n人类与怪物。"},
+    {"One day, war broke out between the two races.", "有一天，两个种族之间爆发了战争。"},
+    {"After a long battle, the humans were victorious.\nThey sealed the monsters underground with a magic spell.", "经过漫长的战斗，人类获得了胜利。\n他们用魔法将怪物封印在了地下。"},
+    {"Many years later...\n\nMT. EBOTT\n201X", "许多年过去了……\n\n伊波特山\n201X"},
+    {"Legends say that those who climb the mountain\nnever return.", "传说，爬上这座山的人\n再也没有回来。"},
+    {"* A child climbs the mountain in the rain...\n\n* ...and falls into a world of monsters.", "* 一个孩子在雨中爬上山……\n\n* ……坠入了一个怪物的世界。"},
+    {"Z / ENTER: NEXT", "Z / ENTER：继续"},
+    // ---------------- Flowey ----------------
+    {"* You wake up in a bed of golden flowers.", "* 你在金色的花丛中醒来。"},
+    {"* Howdy! I'm FLOWEY. FLOWEY the FLOWER!", "* 你好呀！我是小花（FLOWEY），一朵小花！"},
+    {"* Hmm... You're new to the UNDERGROUND, aren't you?", "* 嗯……你是刚来地下世界的，对吧？"},
+    {"* Golly, you must be so confused.", "* 天哪，你一定很困惑吧。"},
+    {"* Someone ought to teach you how things work around here!", "* 总得有人教你这里的规矩才行！"},
+    {"* I guess little old me will have to do.", "* 看来只好由我这朵小花来教你了。"},
+    {"* Ready? Here we go!", "* 准备好了吗？开始咯！"},
+    {"See that heart? That is your SOUL, the very culmination of your being!", "看到那颗心了吗？那就是你的灵魂（SOUL），你存在的核心！"},
+    {"Your SOUL starts off weak, but can grow strong if you gain a lot of LV.", "你的灵魂起初很弱，但只要获得足够的 LV，就能变得强大。"},
+    {"You want some LOVE, don't you? Don't worry, I'll share some with you!", "你想要一些 LOVE，对吧？别担心，我会分你一点的！"},
+    {"Down here, LOVE is shared through little white \"friendliness pellets\"!", "在这里，LOVE 是通过小小的白色“友谊颗粒”来分享的！"},
+    {"Here, have some!", "来，接住一些！"},
+    {"Catch!", "接着！"},
+    {"One more! Eat up!", "再来一个！吃光它们！"},
+    {"Haha! You IDIOT!", "哈哈！你这个笨蛋！"},
+    {"Hey! You missed!", "嘿！你躲开了！"},
+    {"One more!", "再来一个！"},
+    {"You know what's going on here, don't you?", "你知道这里是怎么回事了，对吧？"},
+    {"Let's try that again!", "我们再来一次！"},
+    {"You just want to see what happens.", "你就是想看看会发生什么。"},
+    {"Asgore will make you a nice cup of tea. Just hold still, okay?", "艾斯戈尔会给你泡一杯好茶的。别动，好吗？"},
+    {"* What a terrible creature, torturing such a poor, innocent youth...", "* 多么可怕的生物，竟折磨这样一个可怜无辜的孩子……"},
+    {"* Ah, do not be afraid, my child. I am TORIEL, caretaker of the RUINS.", "* 啊，别害怕，我的孩子。我是托丽尔，遗迹的守护者。"},
+    {"* I pass through this place every day to see if anyone has fallen down.", "* 我每天都会经过这里，看看有没有人掉下来。"},
+    {"* You are the first human to come here in a long time.", "* 你是很久以来第一个来到这里的人类。"},
+    {"* Come! I will guide you through the catacombs.", "* 来吧！我会带你穿过地下墓穴。"},
+    // ---------------- Ruins / walkers ----------------
+    {"ARROWS TO WALK", "方向键步行"},
+    {"WALK INTO THE LIGHT", "走向光芒"},
+    {"* THE RUINS. An ancient home of monsters, lit by soft violet light.", "* 遗迹。怪物们古老的家园，笼罩在柔和的紫色光芒中。"},
+    {"* This way, my child. Stay close to me.", "* 这边走，我的孩子。紧跟着我。"},
+    {"* Golden flowers drift through the still air. Somewhere ahead, something waits in the doorway.", "* 金色的花朵在静止的空气中飘荡。在前方某处，有什么东西在门口等待着。"},
+    {"* Do you truly wish to leave the RUINS?", "* 你真的想离开遗迹吗？"},
+    {"* You nod, slowly.", "* 你缓缓地点了点头。"},
+    {"* I see... Then you must prove you can survive what lies beyond.", "* 我明白了……那你必须证明，你能在遗迹之外活下来。"},
+    {"* Show me, my child. Show me you can dodge what this world will throw at you.", "* 向我证明吧，我的孩子。证明你能躲开这个世界向你投来的一切。"},
+    // ---------------- Snowdin / Papyrus ----------------
+    {"* HUMAN!! STOP RIGHT THERE!", "* 人类！！站住！"},
+    {"* YOU HAVE WALKED STRAIGHT INTO MY... UH... MY LEGENDARY PRESENCE!", "* 你径直走进了我……呃……我传奇般的存在面前！"},
+    {"* I, THE GREAT PAPYRUS, WILL CAPTURE YOU AND BECOME A ROYAL GUARDSMAN!", "* 我，伟大的帕派瑞斯，将抓住你，成为皇家卫队的一员！"},
+    {"* BUT WORRY NOT! I AM A FAIR AND NOBLE OPPONENT!", "* 但别担心！我是一位公平而高尚的对手！"},
+    {"* PREPARE YOURSELF FOR THE MOST EXCITING BATTLE OF YOUR LIFE! NYEH HEH HEH!!", "* 准备好迎接你人生中最激动人心的战斗吧！Nyeh heh heh！！"},
+    // ---------------- Hall / Sans ----------------
+    {"* THE LAST CORRIDOR. Golden light spills across the floor, as if the sun itself were waiting at the end.", "* 最后的走廊。金色的光洒满地面，仿佛太阳本身就在尽头等待。"},
+    {"* so you finally made it.", "* 你终于来了。"},
+    {"* ...", "* ……"},
+    {"* it's a beautiful day outside. birds are singing, flowers are blooming.", "* 外面天气真好。鸟儿在歌唱，花儿在绽放。"},
+    {"* on days like these, kids like you...", "* 在这样的日子里，像你这样的孩子……"},
+    {"* ...should be burning in hell.", "* ……就该在地狱里燃烧。"},
+    {"* ...welp. that's all i got.", "* ……好吧。我就这点本事了。"},
+    {"* i'm gonna go get a burger. you want anything?", "* 我去买个汉堡。你要带点什么吗？"},
+    {"* You shake your head, smiling.", "* 你笑着摇了摇头。"},
+    {"* heh. suit yourself, kid.", "* 嘿。随你吧，孩子。"},
+    {"* take care of yourself. and... say hi to the sun for me.", "* 照顾好自己。还有……替我问太阳好。"},
+    {"* see ya.", "* 回见。"},
+    // ---------------- battle: items ----------------
+    {"Monster Candy", "怪物糖"},
+    {"A strange candy. Restores 12 HP.", "奇怪的糖果。恢复 12 HP。"},
+    {"Spider Donut", "蜘蛛甜甜圈"},
+    {"A donut made by spiders. Restores 16 HP.", "蜘蛛做的甜甜圈。恢复 16 HP。"},
+    {"Legendary Hero", "传说英雄三明治"},
+    {"A heroic sandwich. Restores 40 HP.", "英雄般的三明治。恢复 40 HP。"},
+    {"Sea Tea", "海茶"},
+    {"Tastes like the sea. Restores 10 HP.", "海的味道。恢复 10 HP。"},
+    // ---------------- battle: bubbles ----------------
+    {"My child, why must you do this?", "我的孩子，你为何非要这样做？"},
+    {"Please, go back upstairs.", "求你了，回到楼上去吧。"},
+    {"I am only doing this to protect you.", "我这样做只是为了保护你。"},
+    {"You are making this very difficult.", "你让我非常为难。"},
+    {"NYEH HEH HEH! BEHOLD MY BLUE ATTACK! REMEMBER: BLUE MEANS DON'T MOVE!", "Nyeh heh heh！见识我的蓝色攻击！记住：蓝色意味着别动！"},
+    {"I SEE YOU LIKE DODGING! BUT CAN YOU HANDLE... THE GREAT PAPYRUS?!", "看来你很会躲！但你能招架……伟大的帕派瑞斯吗？！"},
+    {"NYEH HEH HEH! HOW DO YOU LIKE MY SPECIAL ATTACK? JUMP, HUMAN, JUMP!", "Nyeh heh heh！我的特别攻击怎么样？跳吧，人类，跳吧！"},
+    {"WOWIE!! YOU ARE REALLY GOOD AT THIS! LET US FINISH WITH STYLE!!", "Wowie！！你真的很擅长这个！让我们华丽地收场吧！！"},
+    {"heya. you've been busy, huh?", "嘿。你一直挺忙的，是吧？"},
+    {"you didn't think i'd just let you pass, did you?", "你不会以为我会就这么放你过去吧？"},
+    {"hmm. let's make this interesting.", "嗯……让事情变得有意思点吧。"},
+    {"here we go.", "来吧。"},
+    {"what? you're still standing?", "什么？你还站着？"},
+    {"alright. time for my special attack.", "好吧。该我的特别攻击了。"},
+    {"say goodnight.", "说晚安吧。"},
+    {"Ha... ha... I cannot keep fighting like this. If you truly wish to go... I will not stop you.", "哈……哈……我无法再这样打下去了。如果你真的想走……我不会拦你。"},
+    {"NYEH HEH HEH! I AM WAITING PATIENTLY FOR YOUR ANSWER!", "Nyeh heh heh！我正耐心地等着你的回答！"},
+    {"welp. that's all i got. your turn, kid.", "好吧。我就这点本事了。轮到你了，孩子。"},
+    {"nope.", "没门。"},
+    {"MISS", "闪避"},
+    {"CRITICAL ", "暴击 "},
+    {"NYEH?! WHAT?! MY BATTLE BODY?!", "Nyeh？！什么？！我的战斗身躯？！"},
+    // ---------------- battle: ACT / ITEM / MERCY ----------------
+    {"Check", "查看"},
+    {"See the enemy's stats.", "查看敌人的状态。"},
+    {"Talk", "交谈"},
+    {"Tell Toriel how you feel.", "告诉托丽尔你的想法。"},
+    {"Hum", "哼歌"},
+    {"Hum a melody.", "哼一首旋律。"},
+    {"Flirt", "调情"},
+    {"Flirt with Papyrus.", "向帕派瑞斯调情。"},
+    {"Joke", "讲笑话"},
+    {"Tell a pun.", "讲个双关笑话。"},
+    {"Tell a skeleton pun.", "讲个骷髅双关笑话。"},
+    {"Spare", "饶恕"},
+    {"Show mercy to your opponent.", "饶过你的对手。"},
+    {"Flee", "逃跑"},
+    {"Escape from the battle.", "逃离这场战斗。"},
+    {"* You have nothing to use.", "* 你没有什么可用的东西。"},
+    {"PRESS Z TO STRIKE!", "按 Z 出击！"},
+    {"* TORIEL - ATK 6 DEF 2\n* Knows what is best for you.\n* She is trying to protect you, even from herself.", "* 托丽尔 - 攻击 6 防御 2\n* 她认为那样对你最好。\n* 她正试图保护你，甚至不惜与自己对峙。"},
+    {"* You tell TORIEL you want to go home.\n* TORIEL: ... I know. But it is dangerous out there.", "* 你告诉托丽尔你想回家。\n* 托丽尔：……我知道。但外面很危险。"},
+    {"* You tell TORIEL you understand her worry.\n* TORIEL: ... You are a thoughtful child. (Her flames flicker softly.)", "* 你告诉托丽尔你理解她的担忧。\n* 托丽尔：……你是个体贴的孩子。（她的火焰轻轻摇曳。）"},
+    {"* You tell TORIEL you will never forget her kindness.\n* TORIEL: ... And I will never forget you, my child.", "* 你告诉托丽尔你永远不会忘记她的善意。\n* 托丽尔：……我也永远不会忘记你，我的孩子。"},
+    {"* You hum a tune you heard TORIEL humming.\n* TORIEL: ... My child, you have a lovely voice.", "* 你哼起托丽尔曾哼过的曲子。\n* 托丽尔：……我的孩子，你的嗓音真好听。"},
+    {"* You hum TORIEL's melody again.\n* TORIEL: ... That is our song. You remembered it.", "* 你再次哼起托丽尔的旋律。\n* 托丽尔：……那是我们的歌。你记得它。"},
+    {"* PAPYRUS - ATK 6 DEF 3\n* Likes big bones.\n* Wants to be friends. He is trying VERY hard to look cool.", "* 帕派瑞斯 - 攻击 6 防御 3\n* 喜欢大骨头。\n* 想和你交朋友。他正非常努力地装酷。"},
+    {"* You flirt with PAPYRUS.\n* PAPYRUS: OH NO!! YOU'RE MEETING ALL MY STANDARDS!!\n* PAPYRUS: I... I MUST GO TO THE BATHROOM.", "* 你向帕派瑞斯抛了个媚眼。\n* 帕派瑞斯：哦不！！你完全符合我的标准！！\n* 帕派瑞斯：我……我得去趟洗手间。"},
+    {"* You flirt with PAPYRUS again.\n* PAPYRUS: NYEH!! I AM IMMUNE TO YOUR CHARMS!! ...MOSTLY.", "* 你再次向帕派瑞斯抛媚眼。\n* 帕派瑞斯：Nyeh！！我对你的魅力免疫！！……大概吧。"},
+    {"* You tell PAPYRUS a joke about spaghetti.\n* PAPYRUS: SPAGHETTI IS A SERIOUS BUSINESS!!\n* PAPYRUS: ...BUT I SUPPOSE THAT WAS A LITTLE FUNNY.", "* 你给帕派瑞斯讲了一个关于意大利面的笑话。\n* 帕派瑞斯：意大利面可是严肃的事业！！\n* 帕派瑞斯：……不过我得承认，是有点好笑。"},
+    {"* SANS - ATK 1 DEF 1\n* THE EASIEST ENEMY IN THE GAME.\n* He is winking at you. Somehow, it is not reassuring.", "* 杉斯 - 攻击 1 防御 1\n* 游戏里最简单的敌人。\n* 他正朝你眨眼。不知为何，这并不让人安心。"},
+    {"* You tell SANS a skeleton pun.\n* SANS: heh. tibia honest, that was humerus.\n* SANS: i'll give you that one, kid.", "* 你给杉斯讲了一个骷髅笑话。\n* 杉斯：嘿。说实话，还真挺“骨”怪的。\n* 杉斯：这个算你赢，孩子。"},
+    // ---------------- battle: spare ----------------
+    {"* You spare TORIEL.\n* TORIEL: ... Ha... ha... Pathetic, is it not? I cannot save even a single child.\n* TORIEL: No... I understand. You would be unhappy trapped down here.\n* TORIEL: If you truly wish to leave, I will not stop you. Be good, my child. And... take care of yourself.", "* 你饶恕了托丽尔。\n* 托丽尔：……哈……哈……很可悲，不是吗？我连一个孩子都救不了。\n* 托丽尔：不……我明白。被困在这里，你不会快乐的。\n* 托丽尔：如果你真的想离开，我不会拦你。要乖，我的孩子。还有……照顾好自己。"},
+    {"* You spare PAPYRUS.\n* PAPYRUS: WOWIE!! I, THE GREAT PAPYRUS, ACCEPT YOUR MERCY!\n* PAPYRUS: I CAN TELL WE ARE GOING TO BE GREAT FRIENDS. I WILL MAKE YOU SPAGHETTI TO CELEBRATE!\n* PAPYRUS: NYEH HEH HEH!!", "* 你饶恕了帕派瑞斯。\n* 帕派瑞斯：Wowie！！我，伟大的帕派瑞斯，接受你的宽恕！\n* 帕派瑞斯：看得出来我们会成为很好的朋友。我要做意大利面来庆祝！\n* 帕派瑞斯：Nyeh heh heh！！"},
+    {"* You spare SANS.\n* SANS: ...welp. that's all i got. i'm out of tricks.\n* SANS: i'm gonna go get a burger. you know how it is.\n* SANS: take care of yourself, kid.", "* 你饶恕了杉斯。\n* 杉斯：……好吧。我就这点本事了，没招了。\n* 杉斯：我去买个汉堡。你懂的。\n* 杉斯：照顾好自己，孩子。"},
+    {"* You tried to spare TORIEL.\n* TORIEL: ... I know, my child. But I cannot let you go just yet.", "* 你试着饶恕托丽尔。\n* 托丽尔：……我明白，我的孩子。但我还不能放你走。"},
+    {"* You tried to spare TORIEL.\n* She blocks the way with a gentle, sad smile.", "* 你试着饶恕托丽尔。\n* 她带着温柔而悲伤的微笑挡在路上。"},
+    {"* You tried to spare PAPYRUS.\n* PAPYRUS IS TOO FLUSTERED TO NOTICE!", "* 你试着饶恕帕派瑞斯。\n* 帕派瑞斯慌得根本没注意到！"},
+    {"* You tried to spare PAPYRUS.\n* PAPYRUS: NYEH HEH HEH! OUR BATTLE HAS ONLY JUST BEGUN!", "* 你试着饶恕帕派瑞斯。\n* 帕派瑞斯：Nyeh heh heh！我们的战斗才刚开始呢！"},
+    {"* You tried to spare SANS.\n* SANS: spare? heh. we haven't even gotten started.", "* 你试着饶恕杉斯。\n* 杉斯：饶恕？嘿。我们还没开始呢。"},
+    {"* You tried to spare SANS.\n* SANS: nope. not yet, kid. i've still got a few tricks.", "* 你试着饶恕杉斯。\n* 杉斯：没门。还不到时候，孩子。我还有几招没使呢。"},
+    {"* You tried to run away...\n* ...The way back is gone. You have to see this through.", "* 你试着逃跑……\n* ……来路已经消失。你必须面对这一切。"},
+    {"* You tried to run away...\n* PAPYRUS: YOU CANNOT ESCAPE THE GREAT PAPYRUS!! NYEH HEH HEH!", "* 你试着逃跑……\n* 帕派瑞斯：你逃不出伟大的帕派瑞斯的手掌心！！Nyeh heh heh！"},
+    {"* You tried to run away...\n* SANS: where do you think you're going, kiddo? the door is locked.", "* 你试着逃跑……\n* 杉斯：你觉得你能去哪儿，小家伙？门锁着呢。"},
+    // ---------------- battle: dying / game over ----------------
+    {"* ... Ha... ha... Pathetic, is it not?", "* ……哈……哈……很可悲，不是吗？"},
+    {"* I cannot save even a single child.", "* 我连一个孩子都救不了。"},
+    {"* No... I understand. You would be unhappy trapped down here.", "* 不……我明白。被困在这里，你不会快乐的。"},
+    {"* My child... be good, will you? And please... take care of yourself.", "* 我的孩子……要乖，好吗？还有……请照顾好自己。"},
+    {"GAME OVER", "游戏结束"},
+    {"PRESS Z TO STAY DETERMINED", "按 Z 保持决心"},
+    {"You cannot give up just yet...\nToriel is still holding back. Stay determined!", "你还不能就这样放弃……\n托丽尔依然手下留情。保持决心！"},
+    {"DON'T WORRY, HUMAN! THE GREAT PAPYRUS BELIEVES IN YOU!\nSTAY DETERMINED! NYEH HEH HEH!", "别担心，人类！伟大的帕派瑞斯相信你！\n保持决心！Nyeh heh heh！"},
+    {"heh. didn't think you'd give up that easy.\n...get up, kid. stay determined.", "嘿。没想到你这么容易就放弃了。\n……起来，孩子。保持决心。"},
+    // ---------------- kill ending ----------------
+    {"* The RUINS fall silent.\n\n* Somewhere, a melody you will never hear again fades into the dark.\n\n* You feel your sins crawling on your back.", "* 遗迹陷入了沉默。\n\n* 某处，一段你再也听不到的旋律消散在黑暗里。\n\n* 你感到罪孽正沿着脊背爬行。"},
+    {"PRESS Z TO RETURN TO THE TITLE", "按 Z 返回标题"},
+    // ---------------- ending ----------------
+    {"* The sun rises over the surface.", "* 阳光洒在地表之上。"},
+    {"* You are going home.", "* 你就要回家了。"},
+    {"Z: CONTINUE", "Z：继续"},
+    {"X: SKIP", "X：跳过"},
+    {"THANK YOU", "谢谢你"},
+    {"for playing.", "感谢游玩。"},
+    {"Stay determined.", "保持决心。"},
+    {"UNDERTALE", "UNDERTALE"},
+    {"A FAN TRIBUTE", "同人致敬"},
+    {"ORIGINAL WORLD, CHARACTERS AND STORY", "原作世界观、角色与剧情"},
+    {"ENGINE & RENDERING", "引擎与渲染"},
+    {"C++26  -  WebAssembly  -  Software Pixel Renderer", "C++26 · WebAssembly · 软件像素渲染器"},
+    {"Procedural Vector-Pixel Art  -  From-Scratch Battle Engine", "程序化矢量像素美术 · 从零编写的战斗引擎"},
+    {"MUSIC & SOUND", "音乐与音效"},
+    {"Original Chiptune Score Synthesized Live with Web Audio", "原创芯片配乐 · Web Audio 实时合成"},
+    {"FONTS  (SIL OPEN FONT LICENSE 1.1)", "字体（SIL 开源字体许可 1.1）"},
+    {"Press Start 2P - CodeMan38", "Press Start 2P · CodeMan38"},
+    {"VT323 - Peter Hull", "VT323 · Peter Hull"},
+    {"SCENES", "场景"},
+    {"The Golden Flowers  -  The Ruins  -  Toriel's Trial", "金色花丛 · 遗迹 · 托丽尔的试炼"},
+    {"Snowdin  -  The Great Papyrus  -  The Last Corridor", "雪镇 · 伟大的帕派瑞斯 · 最后的走廊"},
+    {"Sans  -  Dawn", "杉斯 · 黎明"},
+    {"SPECIAL THANKS", "特别鸣谢"},
+    {"Everyone who fell in love with a little red SOUL.", "每一个爱上那颗小小红色灵魂的人。"},
+    {"Thank you for playing.", "感谢游玩。"},
+    {"Stay determined.", "保持决心。"},
+    // dynamic sentence fragments
+    {"SPARE", "饶恕"},
+    {"FIGHT", "战斗"},
+    {"ACT", "行动"},
+    {"ITEM", "物品"},
+    {"MERCY", "仁慈"},
+    // ---------------- free roam + the secret Real Knife ----------------
+    {"FREE ROAM: ARROWS", "自由移动：方向键"},
+    {"Z: INSPECT", "Z：调查"},
+    {"* Something is half-buried in the snow here...", "* 这里的雪里半埋着什么东西……"},
+    {"* You pull it out. It is a knife. A REAL knife.", "* 你把它拔了出来。是一把刀。一把真正的刀。"},
+    {"* Its ATK is absurdly high. Your attacks now end in a wide CLEAVE.", "* 它的攻击力高得离谱。你的攻击现在附带大范围劈砍。"},
+    {"* A red glint runs down the blade. You feel... determined.", "* 一抹红光沿着刀身流下。你感到……充满了决心。"},
+    {"PRESS Z TO CLEAVE!", "按 Z 劈砍！"},
+    {"REAL KNIFE", "真刀"},
+    {"CLEAVE ", "劈砍 "},
+    {"CRITICAL CLEAVE ", "会心劈砍 "},
+    {"heh. a real knife. guess dodging won't help.", "嘿，一把真刀。看来躲也没用。"},
+    {"okay. ow. that actually hurts.", "好吧，哎哟。这一下是真的疼。"},
+    {"...My child... what is that blade...?", "……我的孩子……那把刀是……？"},
+    {"* The SNOWDIN snowfield falls silent.\n\n* A red scarf settles onto the snow, as a melody you will never hear again fades into the dark.\n\n* You feel your sins crawling on your back.", "* 雪镇的原野陷入了沉默。\n\n* 一条红围巾落在雪地上，一段你再也听不到的旋律消散在黑暗里。\n\n* 你感到罪孽正沿着脊背爬行。"},
+    {"* The LAST CORRIDOR falls silent.\n\n* Somewhere, a whoopee cushion breathes its last. The golden light goes cold.\n\n* You feel your sins crawling on your back.", "* 最后的走廊陷入了沉默。\n\n* 某处，一个放屁坐垫挤出了最后一口气。金色的光冷了下去。\n\n* 你感到罪孽正沿着脊背爬行。"},
+};
+
+static const std::unordered_map<std::string, const char*>& dict() {
+    static const std::unordered_map<std::string, const char*> m = [] {
+        std::unordered_map<std::string, const char*> mm;
+        for (const auto& p : kDict) mm.emplace(p.en, p.zh);
+        return mm;
+    }();
+    return m;
+}
+} // namespace
+
+const char* T(const char* en) {
+    if (gLang != 1 || !en) return en;
+    auto& m = dict();
+    auto it = m.find(std::string(en));
+    return it == m.end() ? en : it->second;
+}
+
+std::string T(const std::string& en) {
+    if (gLang != 1) return en;
+    auto& m = dict();
+    auto it = m.find(en);
+    return it == m.end() ? en : std::string(it->second);
+}

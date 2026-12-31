@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#06050c">
+<title>UNDERTALE 同人致敬 · C++26 / WebAssembly</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%2306050c%27/%3E%3Cpath d=%27M8 13.5C4 10.6 2 8.8 2 6.3 2 4.4 3.4 3 5.2 3 6.3 3 7.3 3.6 8 4.5 8.7 3.6 9.7 3 10.8 3 12.6 3 14 4.4 14 6.3 14 8.8 12 10.6 8 13.5Z%27 fill=%27%23ee2830%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand"><span class="heart">♥</span> UNDERTALE <span class="dim">/ FAN TRIBUTE</span></div>
+    <div class="rightbits">
+      <div class="fps" id="fpsbadge">-- FPS</div>
+      <div class="tech">C++26 <span>→</span> WebAssembly</div>
+    </div>
+  </header>
+
+  <main id="stage">
+    <div id="frame">
+      <canvas id="screen" width="640" height="480" aria-label="游戏画面"></canvas>
+      <div id="loading">
+        <div class="load-heart">♥</div>
+        <div class="load-text">LOADING</div>
+        <div class="load-sub">正在加载 C++ 核心模块…</div>
+      </div>
+    </div>
+  </main>
+
+  <footer id="footer">
+    <div id="legend">
+      <span><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> 移动</span>
+      <span><kbd>Z</kbd> / <kbd>Enter</kbd> 确认</span>
+      <span><kbd>X</kbd> 返回</span>
+      <span class="note">同人致敬 · 原创代码 / 画面 / 编曲 · 无原版素材</span>
+    </div>
+    <div id="touch">
+      <div class="dpad">
+        <button data-key="2" class="up" aria-label="上">▲</button>
+        <button data-key="0" class="left" aria-label="左">◀</button>
+        <button data-key="3" class="down" aria-label="下">▼</button>
+        <button data-key="1" class="right" aria-label="右">▶</button>
+      </div>
+      <div class="abtns">
+        <button data-key="5" class="x" aria-label="取消">X</button>
+        <button data-key="4" class="z" aria-label="确认">Z</button>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<script src="audio.js"></script>
+<script src="game-ui.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
