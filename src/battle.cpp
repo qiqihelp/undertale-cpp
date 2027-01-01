@@ -4,17 +4,19 @@
 static inline std::string itos(int v) { char b[24]; snprintf(b, sizeof(b), "%d", v); return std::string(b); }
 static inline float deg2rad(float d) { return d * PI / 180.f; }
 
-Battle::Battle(EnemyType t) : type(t) {
-    hp = maxhp = 20.f;
+Battle::Battle(EnemyType t) : type(t), info(enemyDef(t)) {
+    Progress& pr = Progress::get();
+    maxhp = (float)pr.maxHp();
+    // bosses are a fresh, full-HP challenge; minor encounters keep the HP you walked in with
+    if (info.minor) hp = (float)std::clamp(pr.hp, 1, pr.maxHp());
+    else { pr.hp = pr.maxHp(); hp = maxhp; }
     items = {
         {"Monster Candy", 12, "A strange candy. Restores 12 HP.", 3, 3},
         {"Spider Donut", 16, "A donut made by spiders. Restores 16 HP.", 2, 2},
         {"Legendary Hero", 40, "A heroic sandwich. Restores 40 HP.", 1, 1},
         {"Sea Tea", 10, "Tastes like the sea. Restores 10 HP.", 2, 2},
     };
-    if (type == EnemyType::TORIEL) { enemyHp = enemyMaxHp = 40.f; }
-    else if (type == EnemyType::PAPYRUS) { enemyHp = enemyMaxHp = 26.f; }
-    else { enemyHp = enemyMaxHp = 999.f; }
+    enemyHp = enemyMaxHp = (float)info.hp;
     bcx = bcy = 255.f; bw = 46.f; bh = 24.f;
     setBox(320.f, 255.f, 230.f, 140.f);
     phase = PH_INTRO; phaseT = 0.f;
@@ -23,6 +25,7 @@ Battle::Battle(EnemyType t) : type(t) {
 }
 
 int Battle::musicId() const {
+    if (info.minor) return info.theme == 2 ? M_SNOWDIN : M_RUINS;
     if (type == EnemyType::TORIEL) return M_TORIEL;
     if (type == EnemyType::PAPYRUS) return M_PAPYRUS;
     return M_SANS;
@@ -40,9 +43,15 @@ void Battle::setBubble(const std::string& txt, float dur) {
 }
 
 void Battle::updateSpareState() {
-    if (type == EnemyType::TORIEL) spareReady = (turnCount >= 4) || (talkCount >= 2 && turnCount >= 2);
-    else if (type == EnemyType::PAPYRUS) spareReady = (turnCount >= 4) || (turnCount >= 3 && flirtCount >= 1) || papWhittled;
-    else spareReady = (turnCount >= 6);
+    if (info.minor) {
+        spareReady = (actProgress >= info.spareNeed) || (turnCount >= info.turnSpare);
+    } else if (type == EnemyType::TORIEL) {
+        spareReady = (turnCount >= 4) || (talkCount >= 2 && turnCount >= 2);
+    } else if (type == EnemyType::PAPYRUS) {
+        spareReady = (turnCount >= 4) || (turnCount >= 3 && flirtCount >= 1);
+    } else {
+        spareReady = (turnCount >= 6);
+    }
 }
 
 void Battle::goMenu() {
@@ -344,6 +353,330 @@ void Battle::patternSans(int n) {
     }
 }
 
+// ---- minor monsters: compact, fair bullet patterns (two variants per species) ----
+namespace {
+const char* kMinorQuips[11][2] = {
+    {"Ribbit.", "Croak?"},
+    {"P-please don't hurt me...", "I'm sorry..."},
+    {"Don't pick on me!", "Stop staring!"},
+    {"Eat your greens!", "Fresh and healthy!"},
+    {"Dance with me!", "Heh heh!"},
+    {"...", "Wiggle."},
+    {"Snow problem!", "Ice to meet you!"},
+    {"Stay frosty!", "Chill out!"},
+    {"So anyway...", "Can I tell you something?"},
+    {"WHO GOES THERE?", "I CAN HEAR YOU BREATHING!"},
+    {"Woof!", "Pet me! Pet me!"},
+};
+}
+
+void Battle::patternMinor(int n) {
+    const bool alt = (n % 2) != 0;
+    const int idx = std::clamp(info.art - 10, 0, 10);
+    setBubble(T(kMinorQuips[idx][alt ? 1 : 0]), 2.0f);
+    enemyDuration = 7.4f;
+
+    switch (type) {
+        case EnemyType::FROGGIT:
+            if (!alt) {
+                // three hops of pellets rising from the floor
+                enemyDuration = 7.2f;
+                for (int w = 0; w < 6; w++) {
+                    at(0.45f + w * 0.95f, [this, w] {
+                        for (int i = 0; i < 3; i++) {
+                            float x = 122.f + (float)((w * 73 + i * 127) % 400);
+                            float vx = (x < 320.f ? 1.f : -1.f) * 34.f;
+                            spawnPellet(x, AY1 + 18.f, vx, -136.f, 2, false, 8.f, 6.2f);
+                        }
+                    });
+                }
+            } else {
+                // alternating side hops
+                for (int i = 0; i < 20; i++) {
+                    at(0.35f + i * 0.32f, [this, i] {
+                        bool right = (i % 2) != 0;
+                        float x = right ? AR + 18.f : AL - 18.f;
+                        float y = 198.f + (float)((i * 37) % 128);
+                        spawnPellet(x, y, right ? -174.f : 174.f, (float)((i % 3) - 1) * 18.f, 2, false, 8.f, 5.5f);
+                    });
+                }
+            }
+            break;
+
+        case EnemyType::WHIMSUN:
+            if (!alt) {
+                // slow drifting tears, a couple of them gently home in
+                enemyDuration = 7.6f;
+                for (int i = 0; i < 8; i++) {
+                    at(0.5f + i * 0.82f, [this] {
+                        spawnPellet(rndR(AL + 20.f, AR - 20.f), AY0 - 20.f, 0.f, 76.f, 1, false, 8.f, 7.4f);
+                        float x = rndR(AL + 20.f, AR - 20.f);
+                        spawnPellet(x, AY0 - 20.f, 0.f, 62.f, 1, false, 7.f, 6.4f);
+                        bullets.back().homing = 0.9f; bullets.back().speed = 62.f;
+                    });
+                }
+                for (int i = 0; i < 3; i++) at(1.2f + i * 2.0f, [this] {
+                    spawnPellet(320.f + rndR(-120.f, 120.f), AY0 - 20.f, 0.f, 60.f, 1, false, 7.f, 6.4f);
+                    bullets.back().homing = 1.0f; bullets.back().speed = 60.f;
+                });
+            } else {
+                for (int i = 0; i < 18; i++) {
+                    at(0.35f + i * 0.36f, [this, i] {
+                        float x = AL - 10.f + (float)((i * 101) % 540);
+                        spawnPellet(x, AY0 - 20.f, (i % 2) ? 26.f : -26.f, 112.f, 1, false, 7.5f, 7.2f);
+                    });
+                }
+            }
+            break;
+
+        case EnemyType::LOOX:
+            if (!alt) {
+                // three expanding rings from the big eye
+                for (int b = 0; b < 3; b++) {
+                    at(0.8f + b * 2.35f, [this, b] {
+                        for (int i = 0; i < 12; i++) {
+                            float a = b * 0.26f + i * (2.f * PI / 12.f);
+                            spawnPellet(320.f, 110.f, cosf(a) * 112.f, sinf(a) * 112.f, 2, false, 8.f, 6.f);
+                        }
+                    });
+                }
+                enemyDuration = 7.6f;
+            } else {
+                for (int i = 0; i < 15; i++) {
+                    at(0.5f + i * 0.46f, [this] {
+                        float a = atan2f(sy - 110.f, sx - 320.f) + rndR(-0.18f, 0.18f);
+                        spawnPellet(320.f, 110.f, cosf(a) * 148.f, sinf(a) * 148.f, 2, false, 8.f, 5.5f);
+                    });
+                }
+                enemyDuration = 7.4f;
+            }
+            break;
+
+        case EnemyType::VEGETOID:
+            if (!alt) {
+                // vegetable rain with a shifting gap
+                enemyDuration = 7.6f;
+                for (int w = 0; w < 9; w++) {
+                    at(0.4f + w * 0.8f, [this, w] {
+                        int gap = (w * 3 + 1) % 6;
+                        for (int c = 0; c < 6; c++) {
+                            if (c == gap || c == (gap + 1) % 6) continue;
+                            float x = 112.f + c * 84.f + sinf(w * 1.7f + c) * 8.f;
+                            spawnPellet(x, AY0 - 22.f, 0.f, 160.f + (c % 2) * 24.f, 2, false, 10.f, 5.2f);
+                        }
+                    });
+                }
+            } else {
+                // "healthy" homing snacks
+                for (int r = 0; r < 4; r++) {
+                    at(0.6f + r * 1.85f, [this, r] {
+                        for (int k = 0; k < 2; k++) {
+                            float x = (r + k) % 2 ? AL + 40.f : AR - 40.f;
+                            spawnPellet(x, AY0 - 16.f, 0.f, 66.f, 2, false, 9.f, 6.2f);
+                            bullets.back().homing = 0.95f; bullets.back().speed = 68.f;
+                        }
+                    });
+                }
+                for (int i = 0; i < 8; i++) at(0.9f + i * 0.8f, [this] {
+                    spawnPellet(rndR(AL + 30.f, AR - 30.f), AY0 - 20.f, 0.f, 128.f, 1, false, 9.f, 5.8f);
+                });
+            }
+            break;
+
+        case EnemyType::MIGOSP:
+            if (!alt) {
+                // zig-zagging bugs from both sides
+                enemyDuration = 7.2f;
+                for (int i = 0; i < 22; i++) {
+                    at(0.3f + i * 0.3f, [this, i] {
+                        bool right = (i % 2) != 0;
+                        float x = right ? AR + 18.f : AL - 18.f;
+                        float y = 194.f + (float)((i * 41) % 134);
+                        spawnPellet(x, y, right ? -184.f : 184.f, (i % 4 < 2 ? 24.f : -24.f), 2, false, 7.5f, 5.2f);
+                    });
+                }
+            } else {
+                // scurrying swarm from the corners
+                for (int w = 0; w < 6; w++) {
+                    at(0.4f + w * 1.05f, [this, w] {
+                        for (int k = 0; k < 3; k++) {
+                            bool left = ((w + k) % 2) == 0;
+                            float x = left ? AL - 20.f : AR + 20.f;
+                            float y = 200.f + ((w * 37 + k * 53) % 130);
+                            spawnPellet(x, y, left ? 168.f : -168.f, 18.f * (k - 1), 2, false, 8.f, 5.6f);
+                        }
+                    });
+                }
+                enemyDuration = 6.9f;
+            }
+            break;
+
+        case EnemyType::MOLDSMAL:
+            if (!alt) {
+                // slow rising bubbles
+                for (int i = 0; i < 13; i++) {
+                    at(0.4f + i * 0.52f, [this, i] {
+                        for (int k = 0; k < 2; k++) {
+                            float x = AL + 30.f + ((i * 67 + k * 201) % 440);
+                            spawnPellet(x, AY1 + 20.f, rndR(-12.f, 12.f), -88.f - k * 10.f, 1, false, 10.f, 6.8f);
+                        }
+                    });
+                }
+                enemyDuration = 7.5f;
+            } else {
+                // oozing walls from both sides
+                for (int i = 0; i < 14; i++) {
+                    at(0.35f + i * 0.48f, [this, i] {
+                        bool right = (i % 2) != 0;
+                        float x = right ? AR + 18.f : AL - 18.f;
+                        float y = 196.f + (float)((i * 47) % 132);
+                        spawnPellet(x, y, right ? -132.f : 132.f, sinf(i * 1.3f) * 16.f, 1, false, 10.f, 5.6f);
+                    });
+                }
+                enemyDuration = 7.2f;
+            }
+            break;
+
+        case EnemyType::SNOWDRAKE:
+            if (!alt) {
+                for (int i = 0; i < 26; i++) {
+                    at(0.35f + i * 0.27f, [this, i] {
+                        float x = AL - 8.f + (float)((i * 97) % 540);
+                        spawnPellet(x, AY0 - 20.f, (float)((i % 3) - 1) * 30.f, 150.f, 2, false, 8.f, 5.6f);
+                    });
+                }
+                enemyDuration = 7.5f;
+            } else {
+                for (int w = 0; w < 7; w++) {
+                    at(0.4f + w * 1.02f, [this, w] {
+                        bool left = (w % 2) == 0;
+                        float x = left ? AL - 20.f : AR + 20.f;
+                        float vx = left ? 164.f : -164.f;
+                        for (int k = 0; k < 3; k++) {
+                            spawnPellet(x, 198.f + k * 56.f + (w % 3) * 8.f, vx, 0.f, 2, false, 8.f, 5.4f);
+                        }
+                        if (w % 2 == 0) spawnPellet(x, 292.f, vx * 0.85f, 18.f, 2, false, 8.f, 5.8f);
+                    });
+                }
+                enemyDuration = 7.5f;
+            }
+            break;
+
+        case EnemyType::ICECAP:
+            if (!alt) {
+                // icicle pillars with a moving gap
+                int gap = 320;
+                for (int w = 0; w < 6; w++) {
+                    gap = std::clamp(gap + rndI(-70, 70), 180, 460);
+                    int g = gap;
+                    at(0.45f + w * 1.14f, [this, g] {
+                        for (int c = 0; c < 11; c++) {
+                            float x = AL + 18.f + c * 44.f;
+                            if (fabsf(x - (float)g) < 62.f) continue;
+                            spawnPellet(x, AY0 - 26.f, 0.f, 190.f, 2, false, 9.f, 5.0f);
+                        }
+                    });
+                }
+                enemyDuration = 7.2f;
+            } else {
+                for (int b = 0; b < 3; b++) {
+                    at(0.8f + b * 2.1f, [this, b] {
+                        for (int i = 0; i < 12; i++) {
+                            float a = b * 0.26f + i * (2.f * PI / 12.f);
+                            spawnPellet(320.f, 110.f, cosf(a) * 102.f, sinf(a) * 102.f, 2, false, 8.f, 6.f);
+                        }
+                    });
+                }
+                for (int i = 0; i < 10; i++) at(0.5f + i * 0.68f, [this] {
+                    spawnPellet(rndR(AL + 20.f, AR - 20.f), AY0 - 20.f, 0.f, 118.f, 1, false, 7.5f, 6.2f);
+                });
+                enemyDuration = 7.6f;
+            }
+            break;
+
+        case EnemyType::JERRY:
+            if (!alt) {
+                // very gentle, slow pellets from every edge
+                for (int i = 0; i < 11; i++) {
+                    at(0.5f + i * 0.64f, [this, i] {
+                        int side = i % 4;
+                        if (side == 0) spawnPellet(AL - 20.f, rndR(196.f, 330.f), 96.f, rndR(-16.f, 16.f), 1, false, 9.f, 6.8f);
+                        else if (side == 1) spawnPellet(AR + 20.f, rndR(196.f, 330.f), -96.f, rndR(-16.f, 16.f), 1, false, 9.f, 6.8f);
+                        else if (side == 2) spawnPellet(rndR(AL + 40.f, AR - 40.f), AY0 - 20.f, 0.f, 96.f, 1, false, 9.f, 6.8f);
+                        else spawnPellet(rndR(AL + 40.f, AR - 40.f), AY1 + 20.f, 0.f, -96.f, 1, false, 9.f, 6.8f);
+                    });
+                }
+                enemyDuration = 7.3f;
+            } else {
+                for (int i = 0; i < 6; i++) {
+                    at(0.7f + i * 1.2f, [this] {
+                        spawnPellet(rndR(AL + 50.f, AR - 50.f), AY0 - 20.f, 0.f, 56.f, 1, false, 8.f, 6.6f);
+                        bullets.back().homing = 0.8f; bullets.back().speed = 56.f;
+                    });
+                }
+                enemyDuration = 7.5f;
+            }
+            break;
+
+        case EnemyType::DOGGO:
+            if (!alt) {
+                // fast side slashes
+                for (int i = 0; i < 11; i++) {
+                    at(0.35f + i * 0.6f, [this, i] {
+                        bool right = (i % 2) != 0;
+                        float x = right ? AR + 18.f : AL - 18.f;
+                        float y = 192.f + (float)((i * 53) % 140);
+                        float vx = right ? -196.f : 196.f;
+                        spawnPellet(x, y, vx, 0.f, 2, false, 8.f, 5.2f);
+                        if (i % 3 == 0) spawnPellet(x, y + 42.f, vx, 0.f, 2, false, 8.f, 5.2f);
+                    });
+                }
+                enemyDuration = 7.2f;
+            } else {
+                // triple aimed volleys
+                for (int b = 0; b < 5; b++) {
+                    at(0.5f + b * 1.46f, [this] {
+                        float a = atan2f(sy - 110.f, sx - 320.f);
+                        for (int k = -1; k <= 1; k++) {
+                            float aa = a + k * 0.19f;
+                            spawnPellet(320.f, 110.f, cosf(aa) * 158.f, sinf(aa) * 158.f, 2, false, 8.f, 5.2f);
+                        }
+                    });
+                }
+                enemyDuration = 7.2f;
+            }
+            break;
+
+        case EnemyType::LESSERDOG:
+            if (!alt) {
+                // crossing arcs from the top corners
+                for (int i = 0; i < 10; i++) {
+                    at(0.4f + i * 0.7f, [this, i] {
+                        float off = (float)((i * 29) % 46);
+                        spawnPellet(AL - 18.f, AY0 - 8.f + off, 150.f, 66.f, 2, false, 8.f, 5.8f);
+                        spawnPellet(AR + 18.f, AY0 - 8.f + off, -150.f, 66.f, 2, false, 8.f, 5.8f);
+                    });
+                }
+                enemyDuration = 7.3f;
+            } else {
+                for (int i = 0; i < 5; i++) {
+                    at(0.7f + i * 1.34f, [this] {
+                        spawnPellet(rndR(AL + 60.f, AR - 60.f), AY0 - 20.f, 0.f, 64.f, 2, false, 9.f, 6.4f);
+                        bullets.back().homing = 1.05f; bullets.back().speed = 66.f;
+                    });
+                }
+                for (int i = 0; i < 7; i++) at(0.4f + i * 0.95f, [this, i] {
+                    bool right = (i % 2) != 0;
+                    spawnPellet(right ? AR + 18.f : AL - 18.f, 210.f + (i * 37) % 110, right ? -128.f : 128.f, 0.f, 1, false, 8.f, 5.8f);
+                });
+                enemyDuration = 7.2f;
+            }
+            break;
+
+        default: break;
+    }
+}
+
 // ============================================================ enemy turn engine
 void Battle::startEnemyTurn() {
     bullets.clear(); events.clear(); evIdx = 0; turnTime = 0.f; enemyDuration = 2.f;
@@ -357,7 +690,9 @@ void Battle::startEnemyTurn() {
     bubbleLife = 0.f; bubbleChars = 0.f;
     rngSeed(0x9E3779B9u ^ (uint32_t)((int)type * 7919 + turnCount * 977 + 13));
     chargeSfxCd = 0.f; boneSfxCd = 0.f;
-    if (type == EnemyType::TORIEL) {
+    if (info.minor) {
+        patternMinor(turnCount);
+    } else if (type == EnemyType::TORIEL) {
         if (turnCount >= 4) {
             enemyDuration = 2.4f;
             setBubble("Ha... ha... I cannot keep fighting like this. If you truly wish to go... I will not stop you.", 2.6f);
@@ -548,6 +883,7 @@ void Battle::startGameOver() {
 
 void Battle::retry() {
     hp = maxhp; krPool = 0.f; krTick = 0.f; invuln = 1.6f; hurtFlash = 0.f;
+    Progress::get().resetBattleHp();
     for (auto& it : items) it.count = it.initial;
     bullets.clear(); events.clear(); evIdx = 0; floats.clear(); shards.clear();
     soulDead = false; soulBlue = false; grav = G_DOWN; kbx = kby = 0.f; sx = 320.f; sy = 267.f;
@@ -558,18 +894,41 @@ void Battle::retry() {
     phaseT = 0.f;
 }
 
+static std::vector<DLine> deathDialogue(EnemyType type) {
+    if (type == EnemyType::TORIEL) {
+        return {
+            dl(SP_TORIEL, "* ... Ha... ha... Pathetic, is it not?", 4),
+            dl(SP_TORIEL, "* I cannot save even a single child.", 2),
+            dl(SP_TORIEL, "* No... I understand. You would be unhappy trapped down here.", 2),
+            dl(SP_TORIEL, "* My child... be good, will you? And please... take care of yourself.", 1),
+        };
+    }
+    if (type == EnemyType::PAPYRUS) {
+        return {
+            dl(SP_PAPYRUS, "* NYEH HEH HEH... HUMAN... YOU ARE... VERY STRONG...", 3),
+            dl(SP_PAPYRUS, "* I... I STILL BELIEVE... YOU CAN BE... A GOOD PERSON...", 3),
+            dl(SP_PAPYRUS, "* SOMEWHERE... THE GREAT PAPYRUS... WILL MAKE SPAGHETTI... FOR EVERYONE...", 2),
+            dl(SP_PAPYRUS, "* NYEH... HEH... HEH...", 2),
+        };
+    }
+    return {};
+}
+
 void Battle::startDying() {
-    phase = PH_DYING; dieT = 0.f; dieDlgStarted = false;
+    phase = PH_DYING; dieT = 0.f; dieDlgStarted = false; dieFinishRequested = false;
     bullets.clear(); events.clear(); soulBlue = false; bubbleLife = 0.f;
     dust.clear();
     rngSeed(0xD057u + (uint32_t)type);
-    for (int i = 0; i < 90; i++) {
+    int count = info.minor ? 60 : 90;
+    float spread = info.minor ? 39.f : 55.f;
+    float height = info.minor ? 104.f : 155.f;
+    for (int i = 0; i < count; i++) {
         Shard s;
         float u = rndR(0.f, 1.f);
-        s.x = 320.f + rndR(-55.f, 55.f) * (1.f - 0.4f * u);
-        s.y = ENEMY_FOOT - u * 155.f + rndR(-6.f, 6.f);
+        s.x = 320.f + rndR(-spread, spread) * (1.f - 0.4f * u);
+        s.y = ENEMY_FOOT - u * height + rndR(-6.f, 6.f);
         s.vx = rndR(-16.f, 16.f); s.vy = rndR(-70.f, -18.f);
-        s.rot = 0.f; s.vr = rndR(-2.f, 2.f); s.size = rndR(1.6f, 4.4f);
+        s.rot = 0.f; s.vr = rndR(-2.f, 2.f); s.size = rndR(1.6f, info.minor ? 3.4f : 4.4f);
         s.col = (i % 4 == 0) ? C(236, 232, 226) : C(206, 200, 210);
         dust.push_back(s);
     }
@@ -577,10 +936,29 @@ void Battle::startDying() {
     Au::music(M_NONE);
 }
 
+void Battle::beginReward() {
+    if (dieFinishRequested) return;
+    dieFinishRequested = true;
+    Progress& pr = Progress::get();
+    pr.hp = std::min(pr.maxHp(), std::max(1, (int)ceilf(hp)));
+    rewardOldLevel = pr.level;
+    rewardExp = info.exp;
+    pr.kills++;
+    pr.addExp(info.exp);
+    rewardNewLevel = pr.level;
+    maxhp = (float)pr.maxHp();
+    hp = (float)pr.hp;
+    rewardT = 0.f; phase = PH_REWARD; phaseT = 0.f;
+    bullets.clear(); events.clear(); bubbleLife = 0.f; cleaveT = 0.f;
+    Au::sfx(SFX_DING);
+    if (rewardNewLevel > rewardOldLevel) Au::sfx(SFX_HEAL);
+}
+
 void Battle::beginSpareEnd() {
     phase = PH_SPARE_END; phaseT = 0.f;
     bullets.clear(); events.clear(); bubbleLife = 0.f;
     Au::sfx(SFX_SPARE);
+    Progress::get().spared++;
     spareSparkles.clear();
     rngSeed(0x5BE7u + (uint32_t)type);
     for (int i = 0; i < 40; i++) {
@@ -607,7 +985,10 @@ void Battle::showMsg(const std::string& txt, int after) {
 void Battle::buildRows() {
     rows.clear();
     if (selCat == CAT_ACT) {
-        if (type == EnemyType::TORIEL) {
+        if (info.minor) {
+            for (int i = 0; i < info.actCount; i++)
+                rows.push_back({T(info.acts[i].name), T(info.acts[i].desc), ""});
+        } else if (type == EnemyType::TORIEL) {
             rows.push_back({T("Check"), T("See the enemy's stats."), ""});
             rows.push_back({T("Talk"), T("Tell Toriel how you feel."), ""});
             rows.push_back({T("Hum"), T("Hum a melody."), ""});
@@ -646,102 +1027,133 @@ void Battle::openCategory() {
 void Battle::confirmSub() {
     Au::sfx(SFX_CONFIRM);
     if (selCat == CAT_ACT) {
-        if (type == EnemyType::TORIEL) {
-            if (subSel == 0) {
-                showMsg("* TORIEL - ATK 6 DEF 2\n* Knows what is best for you.\n* She is trying to protect you, even from herself.", AFTER_ENEMY);
-            } else if (subSel == 1) {
-                talkCount++;
-                std::string s;
-                if (talkCount == 1) s = "* You tell TORIEL you want to go home.\n* TORIEL: ... I know. But it is dangerous out there.";
-                else if (talkCount == 2) s = "* You tell TORIEL you understand her worry.\n* TORIEL: ... You are a thoughtful child. (Her flames flicker softly.)";
-                else s = "* You tell TORIEL you will never forget her kindness.\n* TORIEL: ... And I will never forget you, my child.";
-                showMsg(s, AFTER_ENEMY);
-            } else {
-                talkCount++;
-                std::string s;
-                if (talkCount == 1) s = "* You hum a tune you heard TORIEL humming.\n* TORIEL: ... My child, you have a lovely voice.";
-                else s = "* You hum TORIEL's melody again.\n* TORIEL: ... That is our song. You remembered it.";
-                showMsg(s, AFTER_ENEMY);
-            }
-        } else if (type == EnemyType::PAPYRUS) {
-            if (subSel == 0) {
-                showMsg("* PAPYRUS - ATK 6 DEF 3\n* Likes big bones.\n* Wants to be friends. He is trying VERY hard to look cool.", AFTER_ENEMY);
-            } else if (subSel == 1) {
-                flirtCount++;
-                std::string s;
-                if (flirtCount == 1) s = "* You flirt with PAPYRUS.\n* PAPYRUS: OH NO!! YOU'RE MEETING ALL MY STANDARDS!!\n* PAPYRUS: I... I MUST GO TO THE BATHROOM.";
-                else s = "* You flirt with PAPYRUS again.\n* PAPYRUS: NYEH!! I AM IMMUNE TO YOUR CHARMS!! ...MOSTLY.";
-                showMsg(s, AFTER_ENEMY);
-            } else {
-                showMsg("* You tell PAPYRUS a joke about spaghetti.\n* PAPYRUS: SPAGHETTI IS A SERIOUS BUSINESS!!\n* PAPYRUS: ...BUT I SUPPOSE THAT WAS A LITTLE FUNNY.", AFTER_ENEMY);
-            }
+        if (info.minor) confirmMinorAct(subSel);
+        else confirmBossAct(subSel);
+    } else if (selCat == CAT_ITEM) {
+        confirmItem(subSel);
+    } else if (selCat == CAT_MERCY) {
+        confirmMercy(subSel);
+    }
+}
+
+void Battle::confirmMinorAct(int sub) {
+    if (sub <= 0) {
+        showMsg(T(info.checkText), AFTER_ENEMY);
+        return;
+    }
+    if (sub >= info.actCount) return;
+    actProgress++;
+    const ActOption& a = info.acts[sub];
+    const char* line = (actProgress > 1 && a.text2) ? a.text2 : a.text;
+    showMsg(line ? T(line) : T("* Nothing happens."), AFTER_ENEMY);
+}
+
+void Battle::confirmBossAct(int sub) {
+    if (type == EnemyType::TORIEL) {
+        if (sub == 0) {
+            showMsg("* TORIEL - ATK 6 DEF 2\n* Knows what is best for you.\n* She is trying to protect you, even from herself.", AFTER_ENEMY);
+        } else if (sub == 1) {
+            talkCount++;
+            std::string s;
+            if (talkCount == 1) s = "* You tell TORIEL you want to go home.\n* TORIEL: ... I know. But it is dangerous out there.";
+            else if (talkCount == 2) s = "* You tell TORIEL you understand her worry.\n* TORIEL: ... You are a thoughtful child. (Her flames flicker softly.)";
+            else s = "* You tell TORIEL you will never forget her kindness.\n* TORIEL: ... And I will never forget you, my child.";
+            showMsg(s, AFTER_ENEMY);
         } else {
-            if (subSel == 0) {
-                showMsg("* SANS - ATK 1 DEF 1\n* THE EASIEST ENEMY IN THE GAME.\n* He is winking at you. Somehow, it is not reassuring.", AFTER_ENEMY);
-            } else {
-                showMsg("* You tell SANS a skeleton pun.\n* SANS: heh. tibia honest, that was humerus.\n* SANS: i'll give you that one, kid.", AFTER_ENEMY);
-            }
+            talkCount++;
+            std::string s;
+            if (talkCount == 1) s = "* You hum a tune you heard TORIEL humming.\n* TORIEL: ... My child, you have a lovely voice.";
+            else s = "* You hum TORIEL's melody again.\n* TORIEL: ... That is our song. You remembered it.";
+            showMsg(s, AFTER_ENEMY);
+        }
+    } else if (type == EnemyType::PAPYRUS) {
+        if (sub == 0) {
+            showMsg("* PAPYRUS - ATK 6 DEF 3\n* Likes big bones.\n* Wants to be friends. He is trying VERY hard to look cool.", AFTER_ENEMY);
+        } else if (sub == 1) {
+            flirtCount++;
+            std::string s;
+            if (flirtCount == 1) s = "* You flirt with PAPYRUS.\n* PAPYRUS: OH NO!! YOU'RE MEETING ALL MY STANDARDS!!\n* PAPYRUS: I... I MUST GO TO THE BATHROOM.";
+            else s = "* You flirt with PAPYRUS again.\n* PAPYRUS: NYEH!! I AM IMMUNE TO YOUR CHARMS!! ...MOSTLY.";
+            showMsg(s, AFTER_ENEMY);
+        } else {
+            showMsg("* You tell PAPYRUS a joke about spaghetti.\n* PAPYRUS: SPAGHETTI IS A SERIOUS BUSINESS!!\n* PAPYRUS: ...BUT I SUPPOSE THAT WAS A LITTLE FUNNY.", AFTER_ENEMY);
+        }
+    } else {
+        if (sub == 0) {
+            showMsg("* SANS - ATK 1 DEF 1\n* THE EASIEST ENEMY IN THE GAME.\n* He is winking at you. Somehow, it is not reassuring.", AFTER_ENEMY);
+        } else {
+            showMsg("* You tell SANS a skeleton pun.\n* SANS: heh. tibia honest, that was humerus.\n* SANS: i'll give you that one, kid.", AFTER_ENEMY);
+        }
+    }
+}
+
+void Battle::confirmItem(int sub) {
+    if (sub < 0 || sub >= (int)items.size()) return;
+    InvItem& it = items[sub];
+    if (it.count <= 0) {
+        if (isZh()) showMsg("* 你的" + T(it.name) + "已经用完了。\n* 口袋里或许还有别的东西？", AFTER_MENU);
+        else showMsg("* You are all out of " + it.name + ".\n* Maybe there is something else in your pocket?", AFTER_MENU);
+        return;
+    }
+    it.count--;
+    float before = hp;
+    hp = std::min(maxhp, hp + (float)it.heal);
+    float healed = hp - before;
+    krPool = 0.f;
+    std::string s;
+    if (isZh()) {
+        if (healed <= 0.5f) s = "* 你吃掉了" + T(it.name) + "。\n* 你的 HP 已经满了。";
+        else s = "* 你吃掉了" + T(it.name) + "。\n* 恢复了 " + itos((int)roundf(healed)) + " 点 HP！";
+    } else {
+        if (healed <= 0.5f) s = "* You ate the " + it.name + ".\n* Your HP is already full.";
+        else s = "* You ate the " + it.name + ".\n* You recovered " + itos((int)roundf(healed)) + " HP!";
+    }
+    Au::sfx(SFX_HEAL);
+    showMsg(s, AFTER_ENEMY);
+}
+
+void Battle::confirmMercy(int sub) {
+    if (info.minor) {
+        if (sub == 0) {
+            if (spareReady) showMsg(T(info.spareText), AFTER_SPARED);
+            else showMsg(T(info.spareFailText), AFTER_ENEMY);
+        } else {
+            showMsg(T(info.fleeText), AFTER_FLED);
         }
         return;
     }
-    if (selCat == CAT_ITEM) {
-        if (subSel < 0 || subSel >= (int)items.size()) return;
-        InvItem& it = items[subSel];
-        if (it.count <= 0) {
-            if (isZh()) showMsg("* 你的" + T(it.name) + "已经用完了。\n* 口袋里或许还有别的东西？", AFTER_MENU);
-            else showMsg("* You are all out of " + it.name + ".\n* Maybe there is something else in your pocket?", AFTER_MENU);
-            return;
-        }
-        it.count--;
-        float before = hp;
-        hp = std::min(maxhp, hp + (float)it.heal);
-        float healed = hp - before;
-        krPool = 0.f;
-        std::string s;
-        if (isZh()) {
-            if (healed <= 0.5f) s = "* 你吃掉了" + T(it.name) + "。\n* 你的 HP 已经满了。";
-            else s = "* 你吃掉了" + T(it.name) + "。\n* 恢复了 " + itos((int)roundf(healed)) + " 点 HP！";
-        } else {
-            if (healed <= 0.5f) s = "* You ate the " + it.name + ".\n* Your HP is already full.";
-            else s = "* You ate the " + it.name + ".\n* You recovered " + itos((int)roundf(healed)) + " HP!";
-        }
-        Au::sfx(SFX_HEAL);
-        showMsg(s, AFTER_ENEMY);
-        return;
-    }
-    if (selCat == CAT_MERCY) {
-        if (subSel == 0) {
-            if (spareReady) {
-                if (type == EnemyType::TORIEL) {
-                    showMsg("* You spare TORIEL.\n* TORIEL: ... Ha... ha... Pathetic, is it not? I cannot save even a single child.\n* TORIEL: No... I understand. You would be unhappy trapped down here.\n* TORIEL: If you truly wish to leave, I will not stop you. Be good, my child. And... take care of yourself.", AFTER_SPARED);
-                } else if (type == EnemyType::PAPYRUS) {
-                    showMsg("* You spare PAPYRUS.\n* PAPYRUS: WOWIE!! I, THE GREAT PAPYRUS, ACCEPT YOUR MERCY!\n* PAPYRUS: I CAN TELL WE ARE GOING TO BE GREAT FRIENDS. I WILL MAKE YOU SPAGHETTI TO CELEBRATE!\n* PAPYRUS: NYEH HEH HEH!!", AFTER_SPARED);
-                } else {
-                    showMsg("* You spare SANS.\n* SANS: ...welp. that's all i got. i'm out of tricks.\n* SANS: i'm gonna go get a burger. you know how it is.\n* SANS: take care of yourself, kid.", AFTER_SPARED);
-                }
+    if (sub == 0) {
+        if (spareReady) {
+            if (type == EnemyType::TORIEL) {
+                showMsg("* You spare TORIEL.\n* TORIEL: ... Ha... ha... Pathetic, is it not? I cannot save even a single child.\n* TORIEL: No... I understand. You would be unhappy trapped down here.\n* TORIEL: If you truly wish to leave, I will not stop you. Be good, my child. And... take care of yourself.", AFTER_SPARED);
+            } else if (type == EnemyType::PAPYRUS) {
+                showMsg("* You spare PAPYRUS.\n* PAPYRUS: WOWIE!! I, THE GREAT PAPYRUS, ACCEPT YOUR MERCY!\n* PAPYRUS: I CAN TELL WE ARE GOING TO BE GREAT FRIENDS. I WILL MAKE YOU SPAGHETTI TO CELEBRATE!\n* PAPYRUS: NYEH HEH HEH!!", AFTER_SPARED);
             } else {
-                if (type == EnemyType::TORIEL) {
-                    if (talkCount > 0) showMsg("* You tried to spare TORIEL.\n* TORIEL: ... I know, my child. But I cannot let you go just yet.", AFTER_ENEMY);
-                    else showMsg("* You tried to spare TORIEL.\n* She blocks the way with a gentle, sad smile.", AFTER_ENEMY);
-                } else if (type == EnemyType::PAPYRUS) {
-                    if (flirtCount > 0) showMsg("* You tried to spare PAPYRUS.\n* PAPYRUS IS TOO FLUSTERED TO NOTICE!", AFTER_ENEMY);
-                    else showMsg("* You tried to spare PAPYRUS.\n* PAPYRUS: NYEH HEH HEH! OUR BATTLE HAS ONLY JUST BEGUN!", AFTER_ENEMY);
-                } else {
-                    if (turnCount < 3) showMsg("* You tried to spare SANS.\n* SANS: spare? heh. we haven't even gotten started.", AFTER_ENEMY);
-                    else showMsg("* You tried to spare SANS.\n* SANS: nope. not yet, kid. i've still got a few tricks.", AFTER_ENEMY);
-                }
+                showMsg("* You spare SANS.\n* SANS: ...welp. that's all i got. i'm out of tricks.\n* SANS: i'm gonna go get a burger. you know how it is.\n* SANS: take care of yourself, kid.", AFTER_SPARED);
             }
         } else {
-            if (type == EnemyType::TORIEL) showMsg("* You tried to run away...\n* ...The way back is gone. You have to see this through.", AFTER_ENEMY);
-            else if (type == EnemyType::PAPYRUS) showMsg("* You tried to run away...\n* PAPYRUS: YOU CANNOT ESCAPE THE GREAT PAPYRUS!! NYEH HEH HEH!", AFTER_ENEMY);
-            else showMsg("* You tried to run away...\n* SANS: where do you think you're going, kiddo? the door is locked.", AFTER_ENEMY);
+            if (type == EnemyType::TORIEL) {
+                if (talkCount > 0) showMsg("* You tried to spare TORIEL.\n* TORIEL: ... I know, my child. But I cannot let you go just yet.", AFTER_ENEMY);
+                else showMsg("* You tried to spare TORIEL.\n* She blocks the way with a gentle, sad smile.", AFTER_ENEMY);
+            } else if (type == EnemyType::PAPYRUS) {
+                if (flirtCount > 0) showMsg("* You tried to spare PAPYRUS.\n* PAPYRUS IS TOO FLUSTERED TO NOTICE!", AFTER_ENEMY);
+                else showMsg("* You tried to spare PAPYRUS.\n* PAPYRUS: NYEH HEH HEH! OUR BATTLE HAS ONLY JUST BEGUN!", AFTER_ENEMY);
+            } else {
+                if (turnCount < 3) showMsg("* You tried to spare SANS.\n* SANS: spare? heh. we haven't even gotten started.", AFTER_ENEMY);
+                else showMsg("* You tried to spare SANS.\n* SANS: nope. not yet, kid. i've still got a few tricks.", AFTER_ENEMY);
+            }
         }
+    } else {
+        if (type == EnemyType::TORIEL) showMsg("* You tried to run away...\n* ...The way back is gone. You have to see this through.", AFTER_ENEMY);
+        else if (type == EnemyType::PAPYRUS) showMsg("* You tried to run away...\n* PAPYRUS: YOU CANNOT ESCAPE THE GREAT PAPYRUS!! NYEH HEH HEH!", AFTER_ENEMY);
+        else showMsg("* You tried to run away...\n* SANS: where do you think you're going, kiddo? the door is locked.", AFTER_ENEMY);
     }
 }
 
 void Battle::executeAfterMsg() {
     if (msgAfter == AFTER_ENEMY) startEnemyTurn();
     else if (msgAfter == AFTER_SPARED) beginSpareEnd();
+    else if (msgAfter == AFTER_FLED) { finished = true; result = BattleResult::FLED; }
     else goMenu();
 }
 
@@ -789,7 +1201,7 @@ void Battle::update(float dt) {
     floats.erase(std::remove_if(floats.begin(), floats.end(), [](const FloatTx& f) { return f.t >= f.dur; }), floats.end());
 
     // KR poison drain
-    if (phase != PH_GAMEOVER && phase != PH_DYING && phase != PH_SPARE_END && phase != PH_INTRO && krPool > 0.001f) {
+    if (phase != PH_GAMEOVER && phase != PH_DYING && phase != PH_REWARD && phase != PH_SPARE_END && phase != PH_INTRO && krPool > 0.001f) {
         krTick += dt;
         if (krTick >= 0.55f) {
             krTick = 0.f;
@@ -862,29 +1274,24 @@ void Battle::update(float dt) {
                     shake = crit ? 13.f : 10.f;
                     startCleaveFx(crit);
                     Au::sfx(SFX_SLICE); Au::sfx(SFX_STAB); Au::sfx(SFX_EXPLODE);
-                    if (type == EnemyType::PAPYRUS && enemyHp <= 1.f) {
-                        bool wasWhittled = papWhittled;
-                        papWhittled = true; enemyHp = 1.f;
-                        if (!wasWhittled) { setBubble("NYEH?! WHAT?! MY BATTLE BODY?!", 1.8f); }
-                    } else if (type == EnemyType::SANS && enemyHp > 0.f) {
-                        setBubble(knifeHitCount == 1 ? "heh. a real knife. guess dodging won't help." : "okay. ow. that actually hurts.", 1.8f);
-                    } else if (type == EnemyType::TORIEL && enemyHp > 0.f) {
-                        setBubble("...My child... what is that blade...?", 1.8f);
+                    if (!info.minor && enemyHp > 0.f) {
+                        if (type == EnemyType::PAPYRUS) setBubble("NYEH?! WHAT?! MY BATTLE BODY?!", 1.8f);
+                        else if (type == EnemyType::SANS) setBubble(knifeHitCount == 1 ? "heh. a real knife. guess dodging won't help." : "okay. ow. that actually hurts.", 1.8f);
+                        else if (type == EnemyType::TORIEL) setBubble("...My child... what is that blade...?", 1.8f);
                     }
                 } else {
-                    int dmg;
-                    if (type == EnemyType::TORIEL) dmg = 3 + (int)roundf(11.f * lastAcc);
-                    else dmg = 2 + (int)roundf(7.f * lastAcc);
+                    int base = type == EnemyType::TORIEL ? 3 : 2;
+                    int range = type == EnemyType::TORIEL ? 11 : 7;
+                    // LOVE makes every strike a little stronger
+                    int dmg = base + (int)roundf((float)range * lastAcc) + (Progress::get().level - 1);
                     bool crit = lastAcc >= 0.86f;
                     enemyHp = std::max(0.f, enemyHp - (float)dmg);
                     floats.push_back({std::string(crit ? T("CRITICAL ") : "") + itos(dmg), 320.f, 90.f, 0.f, 1.15f, crit ? C(255, 224, 96) : C(255, 255, 255), crit ? 2.6f : 3.1f});
                     hurtT = 0.5f; enemyShakeT = 0.4f;
                     screenFlash = 0.35f; flashColor = C(255, 255, 255); shake = 5.f;
                     Au::sfx(SFX_SLICE); Au::sfx(SFX_DAMAGE);
-                    if (type == EnemyType::PAPYRUS && enemyHp <= 1.f) {
-                        bool wasWhittled = papWhittled;
-                        papWhittled = true; enemyHp = 1.f;
-                        if (!wasWhittled) { setBubble("NYEH?! WHAT?! MY BATTLE BODY?!", 1.8f); }
+                    if (type == EnemyType::PAPYRUS && enemyHp > 0.f && enemyHp <= 8.f) {
+                        setBubble("NYEH?! WHAT?! MY BATTLE BODY?!", 1.6f);
                     }
                 }
             }
@@ -892,7 +1299,7 @@ void Battle::update(float dt) {
         }
         case PH_FIGHT_END:
             if (phaseT > 0.95f) {
-                if ((type == EnemyType::TORIEL || type == EnemyType::SANS) && enemyHp <= 0.f) startDying();
+                if (enemyHp <= 0.f) startDying();
                 else startEnemyTurn();
             }
             break;
@@ -927,21 +1334,25 @@ void Battle::update(float dt) {
         case PH_DYING: {
             dieT += dt;
             for (auto& s : dust) { s.x += s.vx * dt + sinf(dieT * 2.f + s.size * 3.f) * 8.f * dt; s.y += s.vy * dt; s.rot += s.vr * dt; }
-            if (type == EnemyType::SANS) {
-                // the knife ends the last corridor: he simply falls to dust
-                if (dieT > 1.9f && !finished) { finished = true; result = BattleResult::KILLED; }
-            } else if (dieT > 0.35f && !dieDlgStarted) {
-                dieDlgStarted = true;
-                gDlg.start({
-                    dl(SP_TORIEL, "* ... Ha... ha... Pathetic, is it not?", 4),
-                    dl(SP_TORIEL, "* I cannot save even a single child.", 2),
-                    dl(SP_TORIEL, "* No... I understand. You would be unhappy trapped down here.", 2),
-                    dl(SP_TORIEL, "* My child... be good, will you? And please... take care of yourself.", 1),
-                }, [this] {
-                    if (!finished) { finished = true; result = BattleResult::KILLED; }
-                });
+            if (info.deathDialogue != 0) {
+                if (dieT > 0.35f && !dieDlgStarted) {
+                    dieDlgStarted = true;
+                    gDlg.start(deathDialogue(type), [this] { beginReward(); });
+                }
+                if (dieDlgStarted) {
+                    if (gDlg.isActive()) gDlg.update(dt);
+                    else beginReward();
+                }
+            } else if (dieT >= info.deathDelay) {
+                beginReward();
             }
-            if (type != EnemyType::SANS && dieDlgStarted && gDlg.isActive()) gDlg.update(dt);
+            break;
+        }
+        case PH_REWARD: {
+            rewardT += dt;
+            if (rewardT > 2.1f || (rewardT > 0.55f && hitConfirm())) {
+                if (!finished) { finished = true; result = BattleResult::KILLED; }
+            }
             break;
         }
         default: break;
@@ -1045,8 +1456,18 @@ void Battle::drawKnifeHud() {
 void Battle::drawEnemy() {
     float ex = 320.f;
     if (hurtT > 0.f) ex += sinf(hurtT * 90.f) * 5.f * (hurtT / 0.5f);
+    if (info.minor) {
+        if ((phase == PH_DYING || phase == PH_REWARD) && dieT > 0.22f) return;
+        int expr = 0;
+        if (phase == PH_ENEMY) expr = 2;
+        if (spareReady && (phase == PH_MENU || phase == PH_SUB || phase == PH_MSG || phase == PH_SPARE_END)) expr = 1;
+        if (hurtT > 0.06f) expr = 3;
+        float hurt = clampf(hurtT / 0.2f, 0.f, 1.f);
+        drawMinorEnemy(info.art, ex, ENEMY_FOOT, 0.95f, gT, expr, hurt);
+        return;
+    }
     if (type == EnemyType::TORIEL) {
-        if (phase == PH_DYING && dieT > 0.22f) return;
+        if ((phase == PH_DYING || phase == PH_REWARD) && dieT > 0.22f) return;
         int expr = 0, pose = 0;
         if (phase == PH_INTRO) { expr = 0; pose = 0; }
         else if (phase == PH_ENEMY) { expr = 3; pose = 1; }
@@ -1055,18 +1476,17 @@ void Battle::drawEnemy() {
         else if (turnCount > 0) { expr = 2; pose = 0; }
         drawToriel(ex, ENEMY_FOOT, 0.86f, gT, expr, pose);
     } else if (type == EnemyType::PAPYRUS) {
-        if (phase == PH_DYING && dieT > 0.22f) return;
+        if ((phase == PH_DYING || phase == PH_REWARD) && dieT > 0.22f) return;
         int expr = 1, pose = 0;
         if (phase == PH_INTRO) { expr = 0; pose = 1; }
         else if (phase == PH_ENEMY) { expr = 1; pose = 2; }
         if (hurtT > 0.08f) expr = 2;
-        if (papWhittled && phase == PH_MENU) expr = 2;
         if (spareReady && (phase == PH_MENU || phase == PH_SUB ||
             (phase == PH_MSG && (fmodf(gT, 1.6f) < 0.8f)))) { if (hurtT <= 0.08f) { expr = 0; pose = 1; } }
         if (phase == PH_SPARE_END) { expr = 0; pose = 1; }
         drawPapyrus(ex, ENEMY_FOOT, 0.76f, gT, expr, pose);
     } else {
-        if (phase == PH_DYING && dieT > 0.22f) return;
+        if ((phase == PH_DYING || phase == PH_REWARD) && dieT > 0.22f) return;
         int expr = 0, pose = 0;
         if (phase == PH_INTRO) { expr = 0; pose = 0; }
         else if (phase == PH_SPARE_END) { expr = 2; pose = 2; }
@@ -1283,8 +1703,8 @@ void Battle::drawHpBar() {
     if (fr > 0.f) fillRoundRect(bx0, y, bw0 * fr, bh0, 2.5f, fillCol);
     if (krPool > 0.01f && hp > 0.f) {
         float kr = std::min(krPool, hp) / maxhp;
-        float start = std::max(0.f, fr - kr);
-        fillRoundRect(bx0 + bw0 * start, y, bw0 * (fr - start), bh0, 1.5f, C(178, 98, 255));
+        float start2 = std::max(0.f, fr - kr);
+        fillRoundRect(bx0 + bw0 * start2, y, bw0 * (fr - start2), bh0, 1.5f, C(178, 98, 255));
     }
     std::string nums = itos((int)ceilf(hp)) + " / " + itos((int)maxhp);
     drawText(F_SMALL, nums, bx0 + bw0 + 14.f, y - 8.f, C(248, 246, 250), 1.f);
@@ -1292,6 +1712,17 @@ void Battle::drawHpBar() {
         float pu = 0.65f + 0.35f * sinf(gT * 8.f);
         drawTextShadow(F_SMALL, "KR", bx0 + bw0 + 104.f, y - 8.f, C(196, 120, 255, (int)(255 * pu)), C(40, 0, 60, 160), 1.f, -1, 0, 1.f, 1.5f);
     }
+    // ---- Level / LOVE / EXP readout ----
+    Progress& pr = Progress::get();
+    float rx = SW - 32.f;
+    drawTextShadow(F_TITLE, "LV " + itos(pr.level), rx, 427.f, C(255, 226, 112), C(30, 18, 6, 220), 1.15f, -1, 2, 1.f, 2.f);
+    drawText(F_SMALL, "LOVE " + itos(pr.love()), rx, 446.f, C(214, 232, 255), 1.f, -1, 2);
+    float ex0 = SW - 208.f, ey0 = 466.f, ew = 176.f, eh = 6.f;
+    drawText(F_SMALL, "EXP " + itos(pr.expInLevel()) + "/" + itos(pr.expSpan()), ex0, 446.f, C(196, 214, 236), 1.f);
+    fillRoundRect(ex0 - 1.5f, ey0 - 1.5f, ew + 3.f, eh + 3.f, 3.f, C(246, 244, 250));
+    fillRoundRect(ex0, ey0, ew, eh, 2.f, C(24, 20, 34));
+    float ef = clampf((float)pr.expInLevel() / (float)pr.expSpan(), 0.f, 1.f);
+    if (ef > 0.f) fillRoundRect(ex0, ey0, std::max(3.f, ew * ef), eh, 2.f, C(104, 214, 255));
 }
 
 void Battle::drawFloats() {
@@ -1334,6 +1765,7 @@ void Battle::drawGameOver() {
         std::string flavor;
         if (type == EnemyType::TORIEL) flavor = "You cannot give up just yet...\nToriel is still holding back. Stay determined!";
         else if (type == EnemyType::PAPYRUS) flavor = "DON'T WORRY, HUMAN! THE GREAT PAPYRUS BELIEVES IN YOU!\nSTAY DETERMINED! NYEH HEH HEH!";
+        else if (info.minor) flavor = "You cannot give up just yet...\nStay determined!";
         else flavor = "heh. didn't think you'd give up that easy.\n...get up, kid. stay determined.";
         TextBlock tb = makeText(F_SMALL, flavor, 540.f, 1.f);
         float yy = 262.f - tb.lines.size() * 12.f;
@@ -1353,9 +1785,47 @@ void Battle::drawDying() {
     if (gDlg.isActive()) gDlg.draw();
 }
 
+void Battle::drawReward() {
+    float a = clampf(rewardT / 0.22f, 0.f, 1.f);
+    fillRect(0, 0, SW, SH, C(4, 3, 10, (int)(168 * a)));
+    float py = 146.f + (1.f - easeOut(a)) * 14.f;
+    float px = 136.f, pw = 368.f, ph = 194.f;
+    fillRoundRect(px - 4.f, py - 4.f, pw + 8.f, ph + 8.f, 16.f, C(248, 246, 252, (int)(255 * a)));
+    fillRoundRect(px, py, pw, ph, 13.f, C(12, 10, 22, (int)(248 * a)));
+    fillRoundRect(px + 8.f, py + 8.f, pw - 16.f, 2.f, 1.f, C(255, 255, 255, (int)(26 * a)));
+    drawTextShadow(F_TITLE, T("YOU WON!"), 320.f, py + 18.f, fadeC(C(255, 228, 110), a), C(60, 24, 8, (int)(220 * a)), 2.2f, -1, 1, a, 2.6f);
+    drawText(F_BODY, std::string("+ ") + itos(rewardExp) + " EXP", 320.f, py + 54.f, fadeC(C(150, 226, 255), a), 1.f, -1, 1, a);
+
+    Progress& pr = Progress::get();
+    float bx = px + 44.f, by = py + 92.f, bwid = pw - 88.f, bht = 12.f;
+    float prevExp = (float)(pr.exp - rewardExp);
+    float curExp = prevExp + (float)rewardExp * clampf((rewardT - 0.15f) / 0.75f, 0.f, 1.f);
+    auto frac = [&](float e) {
+        if (pr.level >= Progress::kMaxLevel) return 1.f;
+        float lo = (float)pr.expFloor(), hi = (float)pr.expForNext();
+        return clampf((e - lo) / std::max(1.f, hi - lo), 0.f, 1.f);
+    };
+    fillRoundRect(bx - 2.f, by - 2.f, bwid + 4.f, bht + 4.f, 5.f, fadeC(C(248, 248, 252), a));
+    fillRoundRect(bx, by, bwid, bht, 3.f, fadeC(C(26, 22, 36), a));
+    float fill = frac(curExp);
+    if (rewardNewLevel > rewardOldLevel && curExp < (float)pr.expFloor()) fill = 1.f;
+    if (fill > 0.f) fillRoundRect(bx, by, std::max(4.f, bwid * fill), bht, 3.f, fadeC(C(104, 214, 255), a));
+    std::string expTxt = itos((int)curExp) + " / " + (pr.level >= Progress::kMaxLevel ? std::string("MAX") : itos(pr.expForNext()));
+    drawText(F_SMALL, expTxt, 320.f, py + 108.f, fadeC(C(190, 208, 232), a), 1.f, -1, 1, a);
+    std::string lvLine = std::string(T("LEVEL ")) + itos(pr.level) + "    " + T("LOVE ") + itos(pr.love());
+    drawText(F_BODY, lvLine, 320.f, py + 131.f, fadeC(C(244, 240, 250), a), 1.f, -1, 1, a);
+    if (rewardNewLevel > rewardOldLevel) {
+        float pu = 0.75f + 0.25f * sinf(gT * 8.f);
+        std::string up = std::string(T("LEVEL UP!")) + "  " + T("LOVE ") + itos(rewardOldLevel) + " -> " + itos(rewardNewLevel);
+        drawTextShadow(F_BODY, up, 320.f, py + 160.f, fadeC(C(255, 228, 100), a * pu), C(70, 30, 6, (int)(a * 220)), 1.0f, -1, 1, a, 1.8f);
+    } else {
+        drawText(F_SMALL, T("Z: CONTINUE"), 320.f, py + 166.f, fadeC(C(176, 170, 198), a), 1.f, -1, 1, a);
+    }
+}
+
 void Battle::drawNameTag() {
-    const char* nm = type == EnemyType::TORIEL ? "TORIEL" : (type == EnemyType::PAPYRUS ? "PAPYRUS" : "SANS");
-    uint32_t col = type == EnemyType::TORIEL ? C(226, 202, 255) : (type == EnemyType::PAPYRUS ? C(255, 140, 124) : C(136, 212, 255));
+    const char* nm = info.name;
+    uint32_t col = info.tint;
     float w = textWidth(F_SMALL, nm, 1.f);
     float x = SW - 26.f, y = 14.f;
     if (phase == PH_ENEMY || phase == PH_GAMEOVER) return;
@@ -1364,7 +1834,7 @@ void Battle::drawNameTag() {
 }
 
 void Battle::draw() {
-    drawBattleBG((int)type + 1, gT);
+    drawBattleBG(info.theme, gT);
     // enemy
     drawEnemy();
     drawBubble();
@@ -1413,6 +1883,7 @@ void Battle::draw() {
         float a = clampf((phaseT - 0.35f) / 0.85f, 0.f, 1.f);
         if (a > 0.f) fillRect(0, 0, SW, SH, C(255, 255, 252, (int)(a * 235)));
     }
+    if (phase == PH_REWARD) drawReward();
     if (phase == PH_GAMEOVER) {
         drawGameOver();
     }

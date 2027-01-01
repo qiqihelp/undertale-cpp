@@ -41,6 +41,11 @@ void drawSans(float cx, float footY, float s, float t, int expr, int pose = 0, f
 void drawFriskHead(float cx, float cy, float s, float t, int expr, float dir = 1.f);
 void drawFrisk(float cx, float footY, float s, float t, float phase, float dir = 1.f, int expr = 0, float moving = 0.f);
 
+// Minor monsters (data-driven encounters). art: 10 Froggit, 11 Whimsun, 12 Loox, 13 Vegetoid,
+// 14 Migosp, 15 Moldsmal, 16 Snowdrake, 17 Icecap, 18 Jerry, 19 Doggo, 20 Lesser Dog.
+// expr: 0 normal, 1 happy/spareable, 2 attacking, 3 hurt.
+void drawMinorEnemy(int art, float cx, float footY, float s, float t, int expr, float hurt = 0.f);
+
 // The Real Knife (secret weapon) and its sparkle.  angle in radians, 0 = blade up.
 void drawKnife(float cx, float cy, float s, float angle, float alpha = 1.f);
 void drawKnifeGlint(float cx, float cy, float t, float size, float alpha = 1.f);

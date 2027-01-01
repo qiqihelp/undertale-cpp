@@ -53,7 +53,8 @@ python3 tools/bake_font.py web/cjk.bin src
 
 # 3) compile the game core to WebAssembly
 em++ -std=c++26 -O3 -flto -msimd128 \
-  src/main.cpp src/engine.cpp src/art.cpp src/dialogue.cpp src/battle.cpp src/game.cpp src/i18n.cpp \
+  src/main.cpp src/engine.cpp src/art.cpp src/art_enemies.cpp src/dialogue.cpp \
+  src/battle.cpp src/enemies.cpp src/progression.cpp src/game.cpp src/i18n.cpp \
   -s WASM=1 \
   -s INITIAL_MEMORY=33554432 \
   -s ALLOW_MEMORY_GROWTH=1 \

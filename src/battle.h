@@ -4,14 +4,16 @@
 #include "art.h"
 #include "audio.h"
 #include "dialogue.h"
+#include "enemies.h"
+#include "progression.h"
 #include <functional>
 
-enum class EnemyType { TORIEL = 0, PAPYRUS = 1, SANS = 2 };
-enum class BattleResult { NONE = 0, SPARED, KILLED };
+enum class BattleResult { NONE = 0, SPARED, KILLED, FLED };
 
 class Battle {
 public:
     EnemyType type;
+    EnemyDef info;
     BattleResult result = BattleResult::NONE;
     bool finished = false;
     float hp = 20.f, maxhp = 20.f;
@@ -33,10 +35,10 @@ private:
     static constexpr float CX = 320.f;
     static constexpr float ENEMY_FOOT = 150.f;
 
-    enum Phase { PH_INTRO, PH_MENU, PH_SUB, PH_FIGHT_AIM, PH_FIGHT_END, PH_MSG, PH_ENEMY, PH_SPARE_END, PH_DYING, PH_GAMEOVER };
+    enum Phase { PH_INTRO, PH_MENU, PH_SUB, PH_FIGHT_AIM, PH_FIGHT_END, PH_MSG, PH_ENEMY, PH_SPARE_END, PH_DYING, PH_REWARD, PH_GAMEOVER };
     enum { CAT_FIGHT = 0, CAT_ACT, CAT_ITEM, CAT_MERCY };
     enum { G_DOWN = 0, G_LEFT, G_RIGHT, G_UP };
-    enum { AFTER_ENEMY = 0, AFTER_SPARED = 1, AFTER_MENU = 2 };
+    enum { AFTER_ENEMY = 0, AFTER_SPARED = 1, AFTER_MENU = 2, AFTER_FLED = 3 };
     enum { BK_PELLET = 0, BK_FIRE, BK_BONE_V, BK_BONE_H, BK_BLASTER, BK_PLATFORM };
 
     struct Bullet {
@@ -75,13 +77,11 @@ private:
     float enemyHp = 40, enemyMaxHp = 40;
     bool spareReady = false;
     int turnCount = 0;
-    int talkCount = 0, flirtCount = 0;
-    bool papWhittled = false;
+    int talkCount = 0, flirtCount = 0, actProgress = 0;
     float hurtT = 0.f;
     float sansDodgeT = 0.f;
     float sansDodgeX = 0.f;
     float enemyShakeT = 0.f;
-    int torielExpr = 0, papExpr = 1, sansExpr = 0;
 
     // soul
     float sx = 320, sy = 267, svx = 0, svy = 0, kbx = 0, kby = 0;
@@ -149,11 +149,15 @@ private:
     std::vector<Shard> shards;
     bool goRetryHandled = false;
 
-    // dying
+    // dying + reward
     float dieT = 0.f;
     bool dieDlgStarted = false;
+    bool dieFinishRequested = false;
     std::vector<Shard> dust;
     std::vector<Shard> spareSparkles;
+    float rewardT = 0.f;
+    int rewardExp = 0;
+    int rewardOldLevel = 1, rewardNewLevel = 1;
 
     // ---------- helpers ----------
     void setBox(float cx, float cy, float w, float h);
@@ -163,12 +167,17 @@ private:
     void openCategory();
     void buildRows();
     void confirmSub();
+    void confirmBossAct(int sub);
+    void confirmMinorAct(int sub);
+    void confirmItem(int sub);
+    void confirmMercy(int sub);
     void executeAfterMsg();
     void startEnemyTurn();
     void endEnemyTurn();
     void startGameOver();
     void retry();
     void startDying();
+    void beginReward();
     void beginSpareEnd();
     void updateSpareState();
 
@@ -194,6 +203,7 @@ private:
     void patternToriel(int n);
     void patternPapyrus(int n);
     void patternSans(int n);
+    void patternMinor(int n);
     void updateEnemyTurn(float dt);
 
     // drawing
@@ -210,5 +220,6 @@ private:
     void drawFloats();
     void drawGameOver();
     void drawDying();
+    void drawReward();
     void drawNameTag();
 };

@@ -4,12 +4,14 @@
 #include "audio.h"
 #include "dialogue.h"
 #include "battle.h"
+#include "progression.h"
+#include "enemies.h"
 #include <cstdio>
 #include <functional>
 #include <vector>
 #include <string>
 
-enum class Scene { TITLE, INTRO, FLOWEY, RUINS, SNOWDIN, HALL, BATTLE, KILL_END, ENDING };
+enum class Scene { TITLE, INTRO, FLOWEY, RUINS, SNOWDIN, HALL, BATTLE, ENDING };
 
 static inline float hash01(uint32_t n) {
     n = (n << 13) ^ n;
@@ -83,23 +85,31 @@ struct Game::Impl {
     float snowPrintT = 0.f;
     bool knifeNear = false;
     float pickFlash = 0.f;
-    int killWho = 0; // 0 = Toriel, 1 = Papyrus, 2 = Sans (used by the kill ending)
     static constexpr float KNIFE_X = 150.f, KNIFE_Y = 404.f;
+    static constexpr float SAVE_RUINS_X = 142.f, SAVE_RUINS_Y = 438.f;
+    static constexpr float SAVE_SNOW_X = 250.f, SAVE_SNOW_Y = 454.f;
     bool triggered = false;
     bool pendingHallAfter = false;
     bool hallAfter = false, sansWalkAway = false, endingWalk = false; bool endingTriggered = false;
     float sansX = 480.f; float bright = 0.f;
     float hintAlpha = 1.f;
+    bool floweyWatch = false; // Flowey gloating in Snowdin after the RUINS
+    float saveFlash = 0.f;
+    bool nearSave = false;
+
+    // side encounters
+    Scene returnScene = Scene::RUINS;
+    float returnX = 100.f, returnFoot = 446.f, returnDir = 1.f;
+    float encMeter = 0.f, encNext = 150.f, encGrace = 1.5f;
+    EnemyType lastEnc = EnemyType::FROGGIT;
 
     // battle
     std::unique_ptr<Battle> battle; bool battleEnding = false;
 
-    // kill end
-    float dustT = 0.f;
-
     // ending
     int endStage = 0; float endScroll = 0.f; float creditsTotal = 0.f;
     std::string endLine; float endChars = 0.f;
+    bool darkEnding = false;
 
     // ============================================================ helpers
     void playMusic(int id) {
@@ -135,11 +145,24 @@ struct Game::Impl {
         fillRect(0, 0, SW, SH, fadeC(trans.color, smooth01(trans.t) * (trans.maxA / 255.f)));
     }
 
+    void closeDialogue() { gDlg.active = false; gDlg.onDone = nullptr; gDlg.idx = 0; }
+
     void startBattle(EnemyType t) {
         battle.reset(new Battle(t));
         battleEnding = false;
         scene = Scene::BATTLE; sceneT = 0.f;
-        gDlg.active = false; gDlg.onDone = nullptr;
+        closeDialogue();
+        playMusic(battle->musicId());
+    }
+
+    void startMinorBattle(EnemyType t, Scene from) {
+        returnScene = from; returnX = friskX; returnFoot = friskFoot; returnDir = friskDir;
+        battle.reset(new Battle(t));
+        battleEnding = false;
+        lastEnc = t;
+        encMeter = 0.f; encNext = rndR(80.f, 125.f);
+        scene = Scene::BATTLE; sceneT = 0.f;
+        closeDialogue();
         playMusic(battle->musicId());
     }
 
@@ -167,6 +190,8 @@ struct Game::Impl {
             case Scene::RUINS: {
                 friskX = 100.f; friskFoot = 446.f; friskDir = 1.f; walkPhase = 0.f; walkStep = 0; triggered = false;
                 snowPrints.clear(); snowPrintT = 0.f; knifeNear = false; pickFlash = 0.f;
+                floweyWatch = false; saveFlash = 0.f; nearSave = false;
+                encMeter = 0.f; encNext = rndR(70.f, 105.f); encGrace = 0.25f;
                 playMusic(M_RUINS);
                 gDlg.start({
                     dl(SP_NARR, "* THE RUINS. An ancient home of monsters, lit by soft violet light."),
@@ -178,37 +203,72 @@ struct Game::Impl {
             case Scene::SNOWDIN: {
                 friskX = 84.f; friskFoot = 444.f; friskDir = 1.f; walkPhase = 0.f; walkStep = 0; triggered = false;
                 snowPrints.clear(); snowPrintT = 0.f; knifeNear = false; pickFlash = 0.f;
+                saveFlash = 0.f; nearSave = false;
+                encMeter = 0.f; encNext = rndR(75.f, 110.f); encGrace = 0.3f;
                 playMusic(M_SNOWDIN);
+                if (Progress::get().torielKilled) {
+                    floweyWatch = true;
+                    gDlg.start({
+                        dl(SP_FLOWEY, "* Howdy! ...Did you have fun up there?", 2),
+                        dl(SP_FLOWEY, "* She really cared about you, you know. And you just... well.", 0),
+                        dl(SP_FLOWEY, "* ...Anyway! Snowdin is just ahead. Don't keep everyone waiting!", 4),
+                        dl(SP_NARR, "* The snow swallows your footprints almost as fast as you make them. Somewhere ahead, a town glows faintly."),
+                    });
+                } else {
+                    floweyWatch = false;
+                    gDlg.start({
+                        dl(SP_NARR, "* You step out into the cold. Snow falls softly over a quiet town."),
+                        dl(SP_NARR, "* Behind you, the door to the RUINS closes with a soft, final click."),
+                    });
+                }
                 break;
             }
             case Scene::HALL: {
                 playMusic(M_HALL);
+                nearSave = false; saveFlash = 0.f;
+                Progress& pr = Progress::get();
                 if (pendingHallAfter) {
                     pendingHallAfter = false; hallAfter = true;
                     friskX = 290.f; friskFoot = 444.f; friskDir = 1.f; walkPhase = 0.f;
                     triggered = true; sansX = 486.f; sansWalkAway = false; endingWalk = false; endingTriggered = false; bright = 0.f;
-                    gDlg.start({
-                        dl(SP_SANS, "* ...welp. that's all i got.", 0),
-                        dl(SP_SANS, "* i'm gonna go get a burger. you want anything?", 0),
-                        dl(SP_NARR, "* You shake your head, smiling."),
-                        dl(SP_SANS, "* heh. suit yourself, kid.", 2),
-                        dl(SP_SANS, "* take care of yourself. and... say hi to the sun for me.", 2),
-                        dl(SP_SANS, "* see ya.", 0),
-                    }, [this] { sansWalkAway = true; });
+                    if (pr.papyrusKilled) {
+                        gDlg.start({
+                            dl(SP_SANS, "* ...welp. that's all i got.", 0),
+                            dl(SP_SANS, "* i'm gonna go get a burger. you want anything?", 0),
+                            dl(SP_NARR, "* You shake your head. You do not trust your voice."),
+                            dl(SP_SANS, "* heh. suit yourself, kid.", 2),
+                            dl(SP_SANS, "* ...i don't know what paps would say to you now.", 2),
+                            dl(SP_SANS, "* go on. get out of here. and kid... don't come back.", 0),
+                        }, [this] { sansWalkAway = true; });
+                    } else {
+                        gDlg.start({
+                            dl(SP_SANS, "* ...welp. that's all i got.", 0),
+                            dl(SP_SANS, "* i'm gonna go get a burger. you want anything?", 0),
+                            dl(SP_NARR, "* You shake your head, smiling."),
+                            dl(SP_SANS, "* heh. suit yourself, kid.", 2),
+                            dl(SP_SANS, "* take care of yourself. and... say hi to the sun for me.", 2),
+                            dl(SP_SANS, "* see ya.", 0),
+                        }, [this] { sansWalkAway = true; });
+                    }
                 } else {
                     hallAfter = false; sansWalkAway = false; endingWalk = false; endingTriggered = false;
                     friskX = 84.f; friskFoot = 444.f; friskDir = 1.f; walkPhase = 0.f; walkStep = 0; triggered = false;
                     sansX = 486.f; bright = 0.f;
-                    gDlg.start({ dl(SP_NARR, "* THE LAST CORRIDOR. Golden light spills across the floor, as if the sun itself were waiting at the end.") });
+                    if (pr.papyrusKilled) {
+                        gDlg.start({
+                            dl(SP_NARR, "* THE LAST CORRIDOR. Golden light spills across the floor, cold and heavy."),
+                            dl(SP_NARR, "* Someone is waiting for you at the end of the hall. He is not smiling."),
+                        });
+                    } else {
+                        gDlg.start({ dl(SP_NARR, "* THE LAST CORRIDOR. Golden light spills across the floor, as if the sun itself were waiting at the end.") });
+                    }
                 }
                 break;
             }
-            case Scene::KILL_END: {
-                playMusic(M_GAMEOVER); dustT = 0.f;
-                break;
-            }
             case Scene::ENDING: {
-                endStage = 0; endScroll = 0.f; endChars = 0.f; playMusic(M_ENDING);
+                endStage = 0; endScroll = 0.f; endChars = 0.f;
+                darkEnding = Progress::get().sansKilled;
+                playMusic(M_ENDING);
                 break;
             }
             default: break;
@@ -239,7 +299,7 @@ struct Game::Impl {
             if (keyHit(K_DOWN)) { titleSel = (titleSel + 1) % 3; Au::sfx(SFX_SEL); }
             if (hitConfirm()) {
                 Au::sfx(SFX_CONFIRM);
-                if (titleSel == 0) fadeTo([this] { setScene(Scene::INTRO); }, 0.5f, 0.5f, C(0, 0, 0));
+                if (titleSel == 0) { Progress::get().resetRun(); fadeTo([this] { setScene(Scene::INTRO); }, 0.5f, 0.5f, C(0, 0, 0)); }
                 else if (titleSel == 1) { titleSub = 1; optSel = 0; Au::sfx(SFX_MENU_OPEN); }
                 else { titleSub = 2; Au::sfx(SFX_MENU_OPEN); }
             }
@@ -705,6 +765,8 @@ struct Game::Impl {
     void updateWalkers(float dt, Scene s) {
         sceneT += dt;
         if (pickFlash > 0.f) pickFlash = std::max(0.f, pickFlash - dt * 1.5f);
+        if (saveFlash > 0.f) saveFlash = std::max(0.f, saveFlash - dt * 1.2f);
+        if (encGrace > 0.f) encGrace = std::max(0.f, encGrace - dt);
         if (gDlg.isActive()) { gDlg.update(dt); friskMoving = false; return; }
         if (trans.active) { friskMoving = false; return; }
         // walkable floor rectangle (foot position) for each map
@@ -738,6 +800,31 @@ struct Game::Impl {
                 }
             } else snowPrintT = 0.f;
         }
+        if (s == Scene::SNOWDIN && floweyWatch && friskX > 214.f) floweyWatch = false;
+
+        // save points are safe ground: compute proximity before rolling for encounters
+        nearSave = false;
+        if (s == Scene::RUINS) nearSave = dist2(friskX, friskFoot, SAVE_RUINS_X, SAVE_RUINS_Y) < 30.f;
+        else if (s == Scene::SNOWDIN) nearSave = dist2(friskX, friskFoot, SAVE_SNOW_X, SAVE_SNOW_Y) < 30.f;
+
+        // ---- side encounters: walking builds an encounter meter ----
+        if (moved && encGrace <= 0.f && s != Scene::HALL && !nearSave) {
+            bool bossEdge = (s == Scene::RUINS && (triggered || friskX > 346.f)) ||
+                            (s == Scene::SNOWDIN && (triggered || friskX > 270.f));
+            if (!bossEdge) {
+                float dx = friskX - ox, dy = friskFoot - oy;
+                encMeter += sqrtf(dx * dx + dy * dy);
+                if (encMeter >= encNext) {
+                    int cnt = 0;
+                    const EnemyType* pool = enemyPool(s == Scene::SNOWDIN, cnt);
+                    EnemyType pick = pool[rndI(0, cnt - 1)];
+                    for (int tries = 0; tries < 4 && pick == lastEnc; tries++) pick = pool[rndI(0, cnt - 1)];
+                    startMinorBattle(pick, s);
+                    return;
+                }
+            }
+        }
+
         // ---- secret Real Knife, half-buried in the Snowdin snowfield ----
         knifeNear = false;
         if (s == Scene::SNOWDIN && !gHasKnife) {
@@ -756,6 +843,16 @@ struct Game::Impl {
                 });
                 return;
             }
+        }
+        if (nearSave && !knifeNear && hitConfirm()) {
+            Progress::get().resetBattleHp();
+            saveFlash = 1.f; Au::sfx(SFX_HEAL); Au::sfx(SFX_DING);
+            gDlg.start({
+                dl(SP_NARR, s == Scene::RUINS ? "* (The shadow of the ruins looms above, filling you with determination.)"
+                                              : "* (Snow drifts down over the quiet town, filling you with determination.)"),
+                dl(SP_NARR, "* Your HP was fully restored."),
+            });
+            return;
         }
 
         if (s == Scene::RUINS) {
@@ -784,13 +881,25 @@ struct Game::Impl {
             if (!hallAfter) {
                 if (!triggered && friskX > 286.f) {
                     triggered = true; friskMoving = false;
-                    gDlg.start({
-                        dl(SP_SANS, "* so you finally made it.", 0),
-                        dl(SP_SANS, "* ...", 0),
-                        dl(SP_SANS, "* it's a beautiful day outside. birds are singing, flowers are blooming.", 0),
-                        dl(SP_SANS, "* on days like these, kids like you...", 0),
-                        dl(SP_SANS, "* ...should be burning in hell.", 1),
-                    }, [this] { fadeTo([this] { startBattle(EnemyType::SANS); }, 0.30f, 0.3f, C(0, 0, 0)); });
+                    if (Progress::get().papyrusKilled) {
+                        gDlg.start({
+                            dl(SP_SANS, "* so you finally made it.", 0),
+                            dl(SP_SANS, "* ...", 0),
+                            dl(SP_SANS, "* my brother believed in you. he believed everyone could be good.", 0),
+                            dl(SP_SANS, "* he believed in you right up until... well.", 0),
+                            dl(SP_SANS, "* i keep telling myself i'm not the judging type.", 0),
+                            dl(SP_SANS, "* but for you...", 1),
+                            dl(SP_SANS, "* ...should be burning in hell.", 1),
+                        }, [this] { fadeTo([this] { startBattle(EnemyType::SANS); }, 0.30f, 0.3f, C(0, 0, 0)); });
+                    } else {
+                        gDlg.start({
+                            dl(SP_SANS, "* so you finally made it.", 0),
+                            dl(SP_SANS, "* ...", 0),
+                            dl(SP_SANS, "* it's a beautiful day outside. birds are singing, flowers are blooming.", 0),
+                            dl(SP_SANS, "* on days like these, kids like you...", 0),
+                            dl(SP_SANS, "* ...should be burning in hell.", 1),
+                        }, [this] { fadeTo([this] { startBattle(EnemyType::SANS); }, 0.30f, 0.3f, C(0, 0, 0)); });
+                    }
                 }
             } else {
                 if (sansWalkAway) sansX = std::min(700.f, sansX + dt * 52.f);
@@ -805,9 +914,41 @@ struct Game::Impl {
             }
         }
     }
+
+    void drawSavePoint(float x, float y) {
+        float bob = sinf(gT * 2.6f) * 2.2f;
+        float near = nearSave ? 1.f : 0.f;
+        uint32_t glow = C(255, 238, 150, (int)(46 + 34 * near + 95 * saveFlash));
+        glowCircle(x, y - 20.f + bob, 28.f + 10.f * near + 24.f * saveFlash, glow, 1.f);
+        float cy = y - 20.f + bob;
+        fillPolyInit({x, cy - 15.f, x + 3.6f, cy, x, cy + 15.f, x - 3.6f, cy}, C(255, 246, 196));
+        fillPolyInit({x - 12.f, cy, x, cy - 3.4f, x + 12.f, cy, x, cy + 3.4f}, C(255, 226, 110));
+        fillCircle(x, cy, 2.4f, C(255, 252, 226));
+        for (int i = 0; i < 3; i++) {
+            float a = gT * 1.4f + i * 2.1f;
+            fillCircle(x + cosf(a) * (17.f + 3.f * sinf(gT * 3.f + i)), cy + sinf(a) * 9.f, 1.3f, C(255, 244, 180, 190));
+        }
+    }
+    void drawMapHud() {
+        Progress& pr = Progress::get();
+        float x = 12.f, y = 9.f, w = 262.f, h = 50.f;
+        fillRoundRect(x, y, w, h, 11.f, C(8, 6, 16, 148));
+        fillRoundRect(x, y, w, h, 11.f, C(255, 255, 255, 12));
+        drawText(F_TITLE, "LV " + itos(pr.level), x + 12.f, y + 8.f, C(255, 226, 112), 1.05f);
+        drawText(F_SMALL, "LOVE " + itos(pr.love()), x + 76.f, y + 4.f, C(206, 228, 255), 1.f);
+        drawText(F_SMALL, "EXP " + itos(pr.expInLevel()) + "/" + itos(pr.expSpan()), x + w - 12.f, y + 4.f, C(186, 206, 232), 1.f, -1, 2);
+        drawText(F_SMALL, "HP", x + 12.f, y + 25.f, C(244, 242, 250), 1.f);
+        float bx = x + 40.f, by = y + 32.f, bw = 78.f, bh = 7.f;
+        fillRoundRect(bx - 1.5f, by - 1.5f, bw + 3.f, bh + 3.f, 3.f, C(246, 244, 250));
+        fillRoundRect(bx, by, bw, bh, 2.f, C(24, 20, 34));
+        float fr = clampf((float)pr.hp / (float)pr.maxHp(), 0.f, 1.f);
+        if (fr > 0.f) fillRoundRect(bx, by, std::max(2.f, bw * fr), bh, 2.f, pr.hp <= 5 ? C(255, 96, 76) : C(255, 222, 70));
+        drawText(F_SMALL, itos(pr.hp) + " / " + itos(pr.maxHp()), bx + bw + 8.f, y + 22.f, C(244, 242, 250), 1.f);
+    }
     void drawWalkers(Scene s) {
         if (s == Scene::RUINS) {
             drawRuinsBG(gT, 0.f, 0.f);
+            drawSavePoint(SAVE_RUINS_X, SAVE_RUINS_Y);
             int tExpr = 0;
             if (triggered) tExpr = 3;
             else if (friskX > 250.f) tExpr = 2;
@@ -815,11 +956,14 @@ struct Game::Impl {
             if (behind) drawFriskWorld();
             drawToriel(503.f, 446.f, 1.0f, gT, tExpr, 0);
             if (!behind) drawFriskWorld();
-            if (!triggered && !gDlg.isActive() && !trans.active && friskX < 230.f) {
-                drawWorldHint("FREE ROAM: ARROWS", 1.f - clampf((friskX - 130.f) / 100.f, 0.f, 1.f));
+            if (!triggered && !gDlg.isActive() && !trans.active) {
+                if (nearSave) drawWorldHint("Z: SAVE", 1.f);
+                else if (friskX < 230.f) drawWorldHint("FREE ROAM: ARROWS", 1.f - clampf((friskX - 130.f) / 100.f, 0.f, 1.f));
             }
         } else if (s == Scene::SNOWDIN) {
             drawSnowdinBG(gT, 0.f, false, 0.f, 0.f);
+            drawSavePoint(SAVE_SNOW_X, SAVE_SNOW_Y);
+            if (floweyWatch) ::drawFlowey(166.f, 444.f, 0.58f, gT, 2, 1.f);
             // footprints (drawn under everything on the snow)
             for (auto& p : snowPrints) {
                 float d = clampf((p.y - 404.f) / 64.f, 0.f, 1.f);
@@ -850,6 +994,7 @@ struct Game::Impl {
             if (pickFlash > 0.01f) drawKnifeGlint(friskX, friskFoot - 66.f, gT * 3.f, 8.f + 22.f * pickFlash, pickFlash);
             if (!triggered && !gDlg.isActive() && !trans.active) {
                 if (knifeNear) drawWorldHint("Z: INSPECT", 1.f);
+                else if (nearSave) drawWorldHint("Z: SAVE", 1.f);
                 else drawWorldHint("FREE ROAM: ARROWS", clampf(1.4f - sceneT * 0.16f, 0.f, 1.f));
             }
         } else if (s == Scene::HALL) {
@@ -871,56 +1016,48 @@ struct Game::Impl {
             if (hallAfter) { if (!endingTriggered && !gDlg.isActive()) drawWorldHint("WALK INTO THE LIGHT", 1.f); }
             else if (!triggered && friskX < 200.f && !gDlg.isActive() && !trans.active) drawWorldHint("FREE ROAM: ARROWS", 1.f - clampf((friskX - 100.f) / 80.f, 0.f, 1.f));
         }
+        drawMapHud();
     }
 
     // ============================================================ BATTLE
     void updateBattle(float dt) {
         if (!battle) return;
         battle->update(dt);
-        if (battle->finished && !battleEnding) {
-            battleEnding = true;
-            EnemyType bt = battle->type; BattleResult br = battle->result;
-            if (bt == EnemyType::TORIEL) {
-                if (br == BattleResult::SPARED) fadeTo([this] { battle.reset(); setScene(Scene::SNOWDIN); }, 0.3f, 0.8f, C(255, 255, 255));
-                else { killWho = 0; fadeTo([this] { battle.reset(); setScene(Scene::KILL_END); }, 0.9f, 0.8f, C(0, 0, 0)); }
-            } else if (bt == EnemyType::PAPYRUS) {
-                killWho = 1;
-                fadeTo([this] { battle.reset(); setScene(Scene::HALL); }, 0.3f, 0.8f, C(255, 255, 255));
-            } else if (br == BattleResult::KILLED) {
-                killWho = 2;
-                fadeTo([this] { battle.reset(); setScene(Scene::KILL_END); }, 0.9f, 0.8f, C(0, 0, 0));
-            } else {
-                fadeTo([this] { pendingHallAfter = true; battle.reset(); setScene(Scene::HALL); }, 0.3f, 0.85f, C(255, 255, 255));
-            }
-        }
-    }
+        if (!battle->finished || battleEnding) return;
+        battleEnding = true;
+        EnemyType bt = battle->type;
+        BattleResult br = battle->result;
+        Progress& pr = Progress::get();
+        if (br != BattleResult::KILLED) pr.hp = std::clamp((int)ceilf(battle->hp), 1, pr.maxHp());
 
-    // ============================================================ KILL END
-    void updateKillEnd(float dt) {
-        sceneT += dt;
-        if (sceneT > 1.2f && (hitConfirm() || sceneT > 9.f)) {
-            fadeTo([this] { setScene(Scene::TITLE); }, 0.8f, 0.8f, C(0, 0, 0));
+        if (battle->info.minor) {
+            // side encounters drop you back exactly where you were standing
+            Scene back = returnScene;
+            float bx = returnX, bf = returnFoot, bd = returnDir;
+            fadeTo([this, back, bx, bf, bd] {
+                battle.reset();
+                scene = back; sceneT = 0.f;
+                friskX = bx; friskFoot = bf; friskDir = bd;
+                friskMoving = false;
+                encGrace = 1.4f;
+                playMusic(back == Scene::SNOWDIN ? M_SNOWDIN : M_RUINS);
+            }, 0.14f, 0.2f, C(255, 255, 255), 235);
+            return;
         }
-    }
-    void drawKillEnd() {
-        fbClear(C(3, 2, 6));
-        // cold dust drifting
-        for (int i = 0; i < 46; i++) {
-            float x = hash01(i * 7 + 3) * SW + sinf(gT * 0.5f + i) * 16.f;
-            float y = fmodf(hash01(i * 5 + 9) * SH + gT * (8.f + hash01(i) * 14.f), (float)SH);
-            float a = 0.25f + 0.35f * (0.5f + 0.5f * sinf(gT * 1.2f + i * 2.f));
-            fillCircle(x, y, 1.6f + hash01(i * 3) * 1.6f, C(200, 196, 210, (int)(160 * a)));
-        }
-        const char* txt = "* The RUINS fall silent.\n\n* Somewhere, a melody you will never hear again fades into the dark.\n\n* You feel your sins crawling on your back.";
-        if (killWho == 1) txt = "* The SNOWDIN snowfield falls silent.\n\n* A red scarf settles onto the snow, as a melody you will never hear again fades into the dark.\n\n* You feel your sins crawling on your back.";
-        else if (killWho == 2) txt = "* The LAST CORRIDOR falls silent.\n\n* Somewhere, a whoopee cushion breathes its last. The golden light goes cold.\n\n* You feel your sins crawling on your back.";
-        TextBlock tb = makeText(F_BODY, txt, 520.f, 1.f);
-        float h = blockHeight(tb, 32.f);
-        int chars = (int)(clampf((sceneT - 0.6f) / 4.2f, 0.f, 1.f) * tb.totalChars);
-        drawBlock(tb, 320.f, 240.f - h * 0.5f, C(226, 220, 230), chars, 1, 32.f, 0.92f);
-        if (sceneT > 5.6f) {
-            float pu = 0.5f + 0.5f * (0.5f + 0.5f * sinf(gT * 3.f));
-            drawText(F_SMALL, "PRESS Z TO RETURN TO THE TITLE", 320.f, 440.f, C(190, 184, 206, (int)(200 * pu)), 1.f, -1, 1);
+
+        // Bosses always advance the story, whether spared or killed.
+        if (bt == EnemyType::TORIEL) {
+            pr.torielKilled = (br == BattleResult::KILLED);
+            bool dark = pr.torielKilled;
+            fadeTo([this] { battle.reset(); setScene(Scene::SNOWDIN); }, dark ? 0.85f : 0.3f, 0.8f, dark ? C(0, 0, 0) : C(255, 255, 255));
+        } else if (bt == EnemyType::PAPYRUS) {
+            pr.papyrusKilled = (br == BattleResult::KILLED);
+            bool dark = pr.papyrusKilled;
+            fadeTo([this] { battle.reset(); setScene(Scene::HALL); }, dark ? 0.85f : 0.3f, 0.8f, dark ? C(0, 0, 0) : C(255, 255, 255));
+        } else if (bt == EnemyType::SANS) {
+            pr.sansKilled = (br == BattleResult::KILLED);
+            if (pr.sansKilled) fadeTo([this] { battle.reset(); setScene(Scene::ENDING); }, 1.0f, 0.9f, C(10, 4, 10));
+            else fadeTo([this] { pendingHallAfter = true; battle.reset(); setScene(Scene::HALL); }, 0.3f, 0.85f, C(255, 255, 255));
         }
     }
 
@@ -964,20 +1101,32 @@ struct Game::Impl {
         float f = clampf(sceneT / 4.f, 0.f, 1.f);
         drawEndingBG(gT, f);
         if (endStage == 0) {
-            // characters watching the sunrise
-            float bob = sinf(gT * 1.4f) * 2.f;
-            drawToriel(134.f, 446.f + bob, 0.96f, gT, 1, 0);
-            drawFrisk(262.f, 448.f, 1.22f, gT, 0.f, 1.f, 1, 0.f);
-            drawPapyrus(406.f, 444.f - bob, 0.86f, gT, 0, 1);
-            drawSans(524.f, 446.f, 1.05f, gT, 0, 0, 0.f);
-            // narration on top
-            std::string line1 = "* The sun rises over the surface.";
-            std::string line2 = "* You are going home.";
-            int c1 = (int)clampf(sceneT * 24.f, 0.f, (float)textChars(T(line1)));
-            drawTextShadow(F_BODY, line1, 320.f, 20.f, C(255, 244, 226, 245), C(46, 22, 36, 225), 1.f, c1, 1, 1.f, 2.f);
-            if (sceneT > 2.3f) {
-                int c2 = (int)clampf(endChars, 0.f, (float)textChars(T(line2)));
-                drawTextShadow(F_BODY, line2, 320.f, 52.f, C(255, 236, 180, 245), C(60, 24, 20, 200), 1.f, c2, 1, 1.f, 2.f);
+            if (darkEnding) {
+                fillRect(0, 0, SW, SH, C(4, 2, 8, 192));
+                std::string line1 = "* The corridor is silent now.";
+                std::string line2 = "* Nothing is waiting at the end.";
+                int c1 = (int)clampf(sceneT * 24.f, 0.f, (float)textChars(T(line1)));
+                drawTextShadow(F_BODY, line1, 320.f, 198.f, C(238, 230, 238, 245), C(20, 10, 24, 225), 1.f, c1, 1, 1.f, 2.f);
+                if (sceneT > 2.3f) {
+                    int c2 = (int)clampf(endChars, 0.f, (float)textChars(T(line2)));
+                    drawTextShadow(F_BODY, line2, 320.f, 232.f, C(220, 198, 208, 245), C(20, 10, 24, 210), 1.f, c2, 1, 1.f, 2.f);
+                }
+            } else {
+                // characters watching the sunrise (only those still standing)
+                Progress& pr = Progress::get();
+                float bob = sinf(gT * 1.4f) * 2.f;
+                if (!pr.torielKilled) drawToriel(134.f, 446.f + bob, 0.96f, gT, 1, 0);
+                drawFrisk(262.f, 448.f, 1.22f, gT, 0.f, 1.f, 1, 0.f);
+                if (!pr.papyrusKilled) drawPapyrus(406.f, 444.f - bob, 0.86f, gT, 0, 1);
+                if (!pr.sansKilled) drawSans(524.f, 446.f, 1.05f, gT, 0, 0, 0.f);
+                std::string line1 = "* The sun rises over the surface.";
+                std::string line2 = "* You are going home.";
+                int c1 = (int)clampf(sceneT * 24.f, 0.f, (float)textChars(T(line1)));
+                drawTextShadow(F_BODY, line1, 320.f, 20.f, C(255, 244, 226, 245), C(46, 22, 36, 225), 1.f, c1, 1, 1.f, 2.f);
+                if (sceneT > 2.3f) {
+                    int c2 = (int)clampf(endChars, 0.f, (float)textChars(T(line2)));
+                    drawTextShadow(F_BODY, line2, 320.f, 52.f, C(255, 236, 180, 245), C(60, 24, 20, 200), 1.f, c2, 1, 1.f, 2.f);
+                }
             }
             if (sceneT > 2.6f) {
                 float pu = 0.65f + 0.35f * (0.5f + 0.5f * sinf(gT * 3.2f));
@@ -1013,12 +1162,22 @@ struct Game::Impl {
             float hb = sinf(gT * 1.8f) * 4.f;
             glowCircle(320.f, 132.f, 60.f, C(236, 48, 60, 50), 1.f);
             drawHeartPixel(320.f, 132.f + hb, 4.f, C(238, 40, 48));
-            drawTextShadow(F_TITLE, "THANK YOU", 320.f, 198.f, C(255, 228, 100), C(60, 20, 10, 230), 4.f, -1, 1, 1.f, 4.5f);
-            drawText(F_BODY, "for playing.", 320.f, 262.f, C(244, 240, 250), 1.f, -1, 1);
-            drawText(F_SMALL, "Stay determined.", 320.f, 310.f, C(214, 204, 244), 1.f, -1, 1);
-            drawText(F_TITLE, "UNDERTALE", 320.f, 356.f, C(180, 170, 210), 1.f, -1, 1);
-            float pu = 0.55f + 0.45f * (0.5f + 0.5f * sinf(gT * 3.2f));
-            drawText(F_SMALL, "PRESS Z TO RETURN TO THE TITLE", 320.f, 430.f, C(220, 214, 236, (int)(220 * pu)), 1.f, -1, 1);
+            if (darkEnding) {
+                drawTextShadow(F_TITLE, "THE END", 320.f, 198.f, C(255, 90, 80), C(30, 4, 8, 230), 4.f, -1, 1, 1.f, 4.5f);
+                drawText(F_BODY, "But nobody came.", 320.f, 262.f, C(226, 220, 232), 1.f, -1, 1);
+                Progress& pr = Progress::get();
+                std::string stat = std::string(T("LOVE ")) + itos(pr.love()) + "   EXP " + itos(pr.exp) + "   " + T("KILLS ") + itos(pr.kills);
+                drawText(F_SMALL, stat, 320.f, 308.f, C(206, 196, 220), 1.f, -1, 1);
+                float pu = 0.55f + 0.45f * (0.5f + 0.5f * sinf(gT * 3.2f));
+                drawText(F_SMALL, "PRESS Z TO RETURN TO THE TITLE", 320.f, 430.f, C(220, 214, 236, (int)(220 * pu)), 1.f, -1, 1);
+            } else {
+                drawTextShadow(F_TITLE, "THANK YOU", 320.f, 198.f, C(255, 228, 100), C(60, 20, 10, 230), 4.f, -1, 1, 1.f, 4.5f);
+                drawText(F_BODY, "for playing.", 320.f, 262.f, C(244, 240, 250), 1.f, -1, 1);
+                drawText(F_SMALL, "Stay determined.", 320.f, 310.f, C(214, 204, 244), 1.f, -1, 1);
+                drawText(F_TITLE, "UNDERTALE", 320.f, 356.f, C(180, 170, 210), 1.f, -1, 1);
+                float pu = 0.55f + 0.45f * (0.5f + 0.5f * sinf(gT * 3.2f));
+                drawText(F_SMALL, "PRESS Z TO RETURN TO THE TITLE", 320.f, 430.f, C(220, 214, 236, (int)(220 * pu)), 1.f, -1, 1);
+            }
         }
     }
 
@@ -1041,7 +1200,6 @@ struct Game::Impl {
             case Scene::SNOWDIN: updateWalkers(dt, Scene::SNOWDIN); break;
             case Scene::HALL: updateWalkers(dt, Scene::HALL); break;
             case Scene::BATTLE: sceneT += dt; updateBattle(dt); break;
-            case Scene::KILL_END: updateKillEnd(dt); break;
             case Scene::ENDING: updateEnding(dt); break;
         }
     }
@@ -1056,7 +1214,6 @@ struct Game::Impl {
             case Scene::SNOWDIN: drawWalkers(Scene::SNOWDIN); break;
             case Scene::HALL: drawWalkers(Scene::HALL); break;
             case Scene::BATTLE: if (battle) battle->draw(); break;
-            case Scene::KILL_END: drawKillEnd(); break;
             case Scene::ENDING: drawEnding(); break;
         }
         if (gDlg.isActive() && scene != Scene::BATTLE) gDlg.draw();
@@ -1107,9 +1264,14 @@ void Game::debugJump(int what) {
         case 7: gImpl->startBattle(EnemyType::PAPYRUS); break;
         case 8: gImpl->startBattle(EnemyType::SANS); break;
         case 9: gImpl->setScene(Scene::ENDING); break;
-        case 10: gImpl->setScene(Scene::KILL_END); break;
+        case 10: Progress::get().sansKilled = true; gImpl->setScene(Scene::ENDING); break;
         case 11: gImpl->setScene(Scene::FLOWEY); gDlg.skipAll(); break;
         case 12: gImpl->pendingHallAfter = true; gImpl->setScene(Scene::HALL); break;
+        default:
+            if (what >= 20 && what < 20 + (int)EnemyType::COUNT) {
+                gImpl->startBattle((EnemyType)(what - 20));
+            }
+            break;
     }
     gHit[0]=gHit[1]=gHit[2]=gHit[3]=gHit[4]=gHit[5]=gHit[6]=gHit[7]=false;
 }
